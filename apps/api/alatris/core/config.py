@@ -1,0 +1,97 @@
+"""Application configuration via pydantic-settings.
+
+Reads from environment variables and an optional ``.env`` file. Secrets are
+provided only through the environment; nothing sensitive is hard-coded here.
+"""
+
+from __future__ import annotations
+
+from functools import lru_cache
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Per-route model placeholders. Each route maps to a provider/model/tier.
+# tier is "F" (free) or "Q" (quality/paid). These are Phase 0 defaults and are
+# overridable via the ROUTE_MODELS env var (JSON object) if needed.
+DEFAULT_ROUTE_MODELS: dict[str, dict[str, str]] = {
+    "classify": {"provider": "mock", "model": "mock-classify", "tier": "F"},
+    "extract": {"provider": "mock", "model": "mock-extract", "tier": "Q"},
+    "resolve": {"provider": "mock", "model": "mock-resolve", "tier": "F"},
+    "vision": {"provider": "mock", "model": "mock-vision", "tier": "Q"},
+    "structured": {"provider": "mock", "model": "mock-structured", "tier": "Q"},
+    "answer": {"provider": "mock", "model": "mock-answer", "tier": "Q"},
+    "embed": {"provider": "mock", "model": "mock-embed", "tier": "F"},
+    "rerank": {"provider": "mock", "model": "mock-rerank", "tier": "F"},
+}
+
+
+class Settings(BaseSettings):
+    """Strongly-typed application settings.
+
+    Values are loaded from the process environment and an optional ``.env``
+    file at the working directory root.
+    """
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    # Datastores.
+    database_url: str = Field(
+        default="postgresql+asyncpg://alatris:alatris@localhost:5432/alatris",
+        validation_alias="DATABASE_URL",
+    )
+    redis_url: str = Field(default="redis://localhost:6379/0", validation_alias="REDIS_URL")
+
+    # Vector store.
+    qdrant_url: str = Field(default="http://localhost:6333", validation_alias="QDRANT_URL")
+    qdrant_api_key: str | None = Field(default=None, validation_alias="QDRANT_API_KEY")
+
+    # Graph store.
+    neo4j_uri: str = Field(default="bolt://localhost:7687", validation_alias="NEO4J_URI")
+    neo4j_enabled: bool = Field(default=False, validation_alias="NEO4J_ENABLED")
+
+    # Object store.
+    object_store_endpoint: str = Field(
+        default="http://localhost:9000", validation_alias="OBJECT_STORE_ENDPOINT"
+    )
+    object_store_access_key: str = Field(
+        default="minioadmin", validation_alias="OBJECT_STORE_ACCESS_KEY"
+    )
+    object_store_secret_key: str = Field(
+        default="minioadmin", validation_alias="OBJECT_STORE_SECRET_KEY"
+    )
+    object_store_bucket: str = Field(default="alatris", validation_alias="OBJECT_STORE_BUCKET")
+
+    # Model gateway.
+    gateway_mode: str = Field(default="mock", validation_alias="GATEWAY_MODE")
+
+    # Security.
+    jwt_secret: str = Field(default="change-me", validation_alias="JWT_SECRET")
+
+    # Ingest / messaging.
+    ingest_domain: str = Field(default="alatris.ai", validation_alias="INGEST_DOMAIN")
+
+    # CORS. Comma-separated string in env; parsed to a list.
+    cors_origins: str = Field(default="http://localhost:3000", validation_alias="CORS_ORIGINS")
+
+    # Per-route model placeholders. Overridable wholesale via ROUTE_MODELS env (JSON).
+    route_models: dict[str, dict[str, str]] = Field(
+        default_factory=lambda: {k: dict(v) for k, v in DEFAULT_ROUTE_MODELS.items()},
+        validation_alias="ROUTE_MODELS",
+    )
+
+    @property
+    def cors_origins_list(self) -> list[str]:
+        """Return CORS origins as a list of trimmed, non-empty strings."""
+        return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Return a cached :class:`Settings` instance."""
+    return Settings()

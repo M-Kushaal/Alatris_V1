@@ -1,0 +1,33 @@
+"""SQLAlchemy ORM models.
+
+Importing this package registers all models on :data:`Base.metadata`, which is
+required for ``create_all`` (tests) and Alembic autogenerate.
+"""
+
+from __future__ import annotations
+
+from alatris.models.alias import EntityAlias
+from alatris.models.base import Base, JSONType, TimestampMixin
+from alatris.models.chunk import Chunk
+from alatris.models.entity import Entity
+from alatris.models.item import Item
+from alatris.models.links import ItemEntityLink
+from alatris.models.participant import DealParticipant
+from alatris.models.subscription import ConversationSubscription
+from alatris.models.suggestion import ScopeSuggestion
+from alatris.models.sync_state import SyncState
+
+__all__ = [
+    "Base",
+    "JSONType",
+    "TimestampMixin",
+    "Item",
+    "Entity",
+    "ItemEntityLink",
+    "Chunk",
+    "EntityAlias",
+    "ConversationSubscription",
+    "DealParticipant",
+    "ScopeSuggestion",
+    "SyncState",
+]

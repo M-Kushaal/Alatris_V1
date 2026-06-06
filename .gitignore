@@ -1,0 +1,29 @@
+# Node / Next.js
+node_modules
+.next
+
+# Python
+.venv
+__pycache__
+*.pyc
+*.egg-info
+.pytest_cache
+.mypy_cache
+.ruff_cache
+
+# Build output
+dist
+build
+
+# Environment / secrets
+.env
+.env.local
+
+# Local data volumes
+qdrant_storage
+postgres_data
+
+# OS cruft
+.DS_Store
+
+# NOTE: uv.lock is intentionally TRACKED (do not ignore it).
