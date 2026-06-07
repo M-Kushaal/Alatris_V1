@@ -7,6 +7,7 @@ backend is used for dev/tests and the real Qdrant backend is selected by config.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -22,6 +23,25 @@ class VectorPoint:
     payload: dict[str, Any] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class VectorHit:
+    """A search result: the point id, its similarity score, and its payload."""
+
+    id: str
+    score: float
+    payload: dict[str, Any]
+
+
+def _cosine(a: list[float], b: list[float]) -> float:
+    """Cosine similarity between two equal-length vectors (0 if either is zero)."""
+    dot = sum(x * y for x, y in zip(a, b, strict=False))
+    norm_a = math.sqrt(sum(x * x for x in a))
+    norm_b = math.sqrt(sum(y * y for y in b))
+    if norm_a == 0.0 or norm_b == 0.0:
+        return 0.0
+    return dot / (norm_a * norm_b)
+
+
 class VectorStore(Protocol):
     """Upserts and counts chunk vectors in a named collection."""
 
@@ -31,6 +51,19 @@ class VectorStore(Protocol):
 
     def delete_by_item(self, item_id: str) -> int:
         """Delete all points whose payload ``item_id`` matches; return count removed."""
+        ...
+
+    def search(
+        self,
+        query: list[float],
+        *,
+        deal_id: str | None = None,
+        limit: int = 20,
+        item_type: str | None = None,
+        sub_type: str | None = None,
+        data_layer: str | None = None,
+    ) -> list[VectorHit]:
+        """Return the ``limit`` nearest points, filtered by deal/type/layer."""
         ...
 
     def count(self) -> int:
@@ -54,6 +87,31 @@ class InMemoryVectorStore:
         for pid in to_remove:
             del self._points[pid]
         return len(to_remove)
+
+    def search(
+        self,
+        query: list[float],
+        *,
+        deal_id: str | None = None,
+        limit: int = 20,
+        item_type: str | None = None,
+        sub_type: str | None = None,
+        data_layer: str | None = None,
+    ) -> list[VectorHit]:
+        hits: list[VectorHit] = []
+        for point in self._points.values():
+            payload = point.payload
+            if deal_id is not None and deal_id not in (payload.get("deal_ids") or []):
+                continue
+            if item_type is not None and payload.get("item_type") != item_type:
+                continue
+            if sub_type is not None and payload.get("sub_type") != sub_type:
+                continue
+            if data_layer is not None and payload.get("data_layer") != data_layer:
+                continue
+            hits.append(VectorHit(point.id, _cosine(query, point.vector), payload))
+        hits.sort(key=lambda hit: hit.score, reverse=True)
+        return hits[:limit]
 
     def count(self) -> int:
         return len(self._points)
@@ -100,6 +158,44 @@ class QdrantVectorStore:
             points_selector=self._qmodels.FilterSelector(filter=flt),
         )
         return 0  # Qdrant delete-by-filter does not return a count.
+
+    def search(
+        self,
+        query: list[float],
+        *,
+        deal_id: str | None = None,
+        limit: int = 20,
+        item_type: str | None = None,
+        sub_type: str | None = None,
+        data_layer: str | None = None,
+    ) -> list[VectorHit]:
+        must: list[Any] = []
+        if deal_id is not None:
+            must.append(
+                self._qmodels.FieldCondition(
+                    key="deal_ids", match=self._qmodels.MatchValue(value=deal_id)
+                )
+            )
+        for key, value in (
+            ("item_type", item_type),
+            ("sub_type", sub_type),
+            ("data_layer", data_layer),
+        ):
+            if value is not None:
+                must.append(
+                    self._qmodels.FieldCondition(
+                        key=key, match=self._qmodels.MatchValue(value=value)
+                    )
+                )
+        flt = self._qmodels.Filter(must=must) if must else None
+        response = self._client.query_points(
+            collection_name=self._collection,
+            query=query,
+            query_filter=flt,
+            limit=limit,
+            with_payload=True,
+        )
+        return [VectorHit(str(p.id), p.score, dict(p.payload or {})) for p in response.points]
 
     def count(self) -> int:
         return self._client.count(collection_name=self._collection, exact=True).count

@@ -204,3 +204,104 @@ export async function uploadItems(
 export function itemRawUrl(id: string): string {
   return `${API_URL}/v1/items/${encodeURIComponent(id)}/raw`;
 }
+
+// --- Query (SSE) -----------------------------------------------------------
+
+export type QueryIntent = "lookup" | "comparison" | "timeline" | "synthesis";
+
+export interface Citation {
+  chunk_id: string;
+  item_id: string;
+  label: string;
+  data_layer: DataLayer;
+  snippet: string;
+}
+
+export interface QueryBody {
+  question: string;
+  item_type?: ItemType;
+  sub_type?: SubType;
+  data_layer?: DataLayer;
+}
+
+export interface QueryStreamHandlers {
+  onIntent?: (intent: QueryIntent) => void;
+  onToken: (text: string) => void;
+  onCitation: (citation: Citation) => void;
+  onDone?: () => void;
+}
+
+// POST a question and consume the SSE stream. EventSource is GET-only, so we
+// read the fetch ReadableStream and parse SSE frames ourselves.
+export async function streamQuery(
+  dealId: string,
+  body: QueryBody,
+  handlers: QueryStreamHandlers,
+  signal?: AbortSignal
+): Promise<void> {
+  const res = await fetch(
+    `${API_URL}/v1/deals/${encodeURIComponent(dealId)}/query`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      cache: "no-store",
+      signal,
+    }
+  );
+  if (!res.ok || !res.body) {
+    let problem: ProblemDetail | undefined;
+    try {
+      problem = (await res.json()) as ProblemDetail;
+    } catch {
+      problem = undefined;
+    }
+    throw new ApiError(
+      problem?.title ?? `Query failed with status ${res.status}`,
+      res.status,
+      problem
+    );
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  const handleFrame = (frame: string) => {
+    const dataLine = frame
+      .split("\n")
+      .find((line) => line.startsWith("data:"));
+    if (!dataLine) return;
+    let event: Record<string, unknown>;
+    try {
+      event = JSON.parse(dataLine.slice(5).trim());
+    } catch {
+      return;
+    }
+    switch (event.type) {
+      case "intent":
+        handlers.onIntent?.(event.intent as QueryIntent);
+        break;
+      case "token":
+        handlers.onToken(event.text as string);
+        break;
+      case "citation":
+        handlers.onCitation(event as unknown as Citation);
+        break;
+      case "done":
+        handlers.onDone?.();
+        break;
+    }
+  };
+
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let split: number;
+    while ((split = buffer.indexOf("\n\n")) >= 0) {
+      handleFrame(buffer.slice(0, split));
+      buffer = buffer.slice(split + 2);
+    }
+  }
+}
