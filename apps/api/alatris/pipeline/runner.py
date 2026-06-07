@@ -27,6 +27,7 @@ from alatris.pipeline.classify import classify_item
 from alatris.pipeline.detect import detect
 from alatris.pipeline.embed import embed_texts
 from alatris.pipeline.extract import extract_text
+from alatris.pipeline.structured import extract_term_sheet_fields
 
 
 async def _deal_ids_for_item(session: AsyncSession, item_id: uuid.UUID) -> list[str]:
@@ -136,10 +137,11 @@ async def run_item_pipeline(
         )
     vectors.upsert(points)
 
-    # 4. Structured extraction for term sheets (gateway; mock returns {}).
+    # 4. Structured extraction for term sheets. Deterministic field parser reads
+    #    real values from the text; the gateway ``structured`` route (a quality
+    #    model) is the seam that replaces this later.
     if sub_type == "term_sheet":
-        structured = gateway.complete("structured", [{"role": "user", "content": extraction.text}])
-        metadata["extracted_fields"] = structured.get("data", {})
+        metadata["extracted_fields"] = extract_term_sheet_fields(extraction.text)
 
     metadata["extraction_method"] = extraction.method
     metadata["chunk_count"] = len(chunk_specs)
