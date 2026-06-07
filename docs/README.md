@@ -2,17 +2,18 @@
 
 ## Source material
 
-Drop the four source PDFs here. They are the canonical specification inputs for the
-build and are referenced throughout the phase reports. Until they are added, the
-entries below are placeholders:
+The canonical specification is a set of four engineering references (Confidential, v June 2026).
+Read the **Master** first; the other three go deeper on specific layers. These are the inputs
+the build works from and are referenced throughout the phase reports.
 
-- `01-product-vision.pdf` _(placeholder — drop the source PDF here)_
-- `02-architecture.pdf` _(placeholder — drop the source PDF here)_
-- `03-data-model.pdf` _(placeholder — drop the source PDF here)_
-- `04-phase-plan.pdf` _(placeholder — drop the source PDF here)_
+- [`Alatris_Master_Technical_Document.pdf`](Alatris_Master_Technical_Document.pdf) — **Master** (v2.0): full architecture, data flows, tech stack, design decisions, and the §8 phased plan. **Authoritative for scope and phase order.**
+- [`Alatris_HLD.md`](Alatris_HLD.md) — **HLD**: system context, containers, components, the four sequence flows, non-functional requirements, integration contracts.
+- [`Alatris_LLD.md`](Alatris_LLD.md) — **LLD**: full SQL DDL, Qdrant/Neo4j models, REST API contract, Celery task catalogue, chunking rules, confidence thresholds, prompt skeletons, error/retry policy, frontend route map. **Authoritative for the database schema.**
+- [`Alatris_DevOps_Deployment.md`](Alatris_DevOps_Deployment.md) — **DevOps**: environments, Railway-vs-Render decision, production topology, CI/CD, secrets, observability, cost posture, scaling triggers, backup/security checklist.
 
-> The exact filenames may differ from the placeholders above; replace them with the
-> real PDFs when available and update this list to match.
+> The Master is committed as the original PDF; the three companions are kept as markdown
+> transcriptions (greppable, diffable, and linkable from code). If you later add the companion
+> PDFs, keep the markdown as the working copy and update these links.
 
 ## Phase-end reports
 

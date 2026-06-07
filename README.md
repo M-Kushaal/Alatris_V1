@@ -45,14 +45,19 @@ See [`docs/`](docs/README.md) for source material and the phase-end reports unde
 
 ## Phases
 
+The plan below mirrors §8 of the Master Technical Document (v2.0) in
+[`docs/`](docs/Alatris_Master_Technical_Document.pdf), which is the authoritative source.
+Phases are built in order, each independently testable; Phases 3 and 4 may run in parallel
+after Phase 2 if capacity allows.
+
 | Phase | Theme | Definition of Done (condensed) |
 |-------|-------|--------------------------------|
-| 0 | Foundation | Monorepo + compose stack boots; `/healthz` reports real DB/Redis connectivity; CRUD for deals (`/v1/deals`) backed by entities table; CI green (lint, types, migrations, tests, image builds); web shell lists/creates deals. |
-| 1 | Ingestion | Email/document ingest into object store; classify + extract pipeline (Celery tasks); items attach to deals; `item_count` reflects real counts. |
-| 2 | Structuring | Entity resolution and normalization; valuation ranges and active-buyer tracking populated; structured extraction into the entities/metadata model. |
-| 3 | Graph & relationships | Optional Neo4j graph (feature-flagged via `NEO4J_ENABLED`); party/relationship modeling; cross-deal links. |
-| 4 | Retrieval & reasoning | Vector search (Qdrant) + rerank; answer route over deal corpus with citations; vision route for scanned docs. |
-| 5 | Hardening & launch | AuthZ, rate limits, observability, paid gateway mode; production deploy + runbooks; security review. |
+| 0 | Foundation | Monorepo + compose stack boots locally and in staging; a row written via the API reads back; `/healthz` reports real DB/Redis connectivity; CRUD for deals (`/v1/deals`) backed by the entities table; CI green (lint, types, migrations, tests, image builds); empty web shell deploys on Vercel. |
+| 1 | Ingestion core | Manual drag-and-drop upload (single + bulk) → extraction with vision fallback → classification (type/sub-type/data-layer) → semantic chunking → embedding, written to Postgres + Qdrant; tabbed database view with source/type badges; one-click reclassify; term-sheet fields visible. DoD: ~30 mixed deal files land correctly classified in the right tabs within minutes. |
+| 2 | Query & retrieval | Intent classification; hybrid retrieval (Qdrant + SQL filters) + rerank; context assembly with data-layer tags; quality-tier answers that cite every claim (primary over secondary, conflicts/gaps flagged); SSE streaming with clickable citations. DoD: "what price did each buyer offer?" returns correct cited figures; first tokens ~1.5 s. |
+| 3 | Intelligence layer | Entity extraction on every item with stored unresolved refs; resolution against entities + aliases; confidence routing (>0.85 auto, 0.5–0.85 review queue, <0.5 hidden); bidirectional linking with backward scan; optional Neo4j graph (feature-flagged via `NEO4J_ENABLED`); structured extraction into the deal object; merge suggestions (never auto-merge); review-queue UI. |
+| 4 | Auto-ingest & scoping | Ingest mailbox + inbound-parse webhook; BCC/forward conversation subscriptions; Microsoft Graph + Gmail/Drive connectors; participant propagation with per-firm policy (auto-ingest vs suggest); suggestion queue; backfill on connect; sync-state tracking + visible sync indicator; adoption instrumentation. |
+| 5 | Dashboards & polish | Buyer pipeline, term-sheet comparison matrix, and communication timeline from materialised views; "here's what we found" first-load summary; Neo4j network visualisation; the scope-rules/compliance settings screen; empty/loading/error states and UX polish. |
 
 ## Configuration
 
