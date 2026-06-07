@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from pydantic import BaseModel, Field
 
 from alatris.schemas.item import DataLayer, ItemType, SubType
@@ -21,3 +23,18 @@ class QueryRequest(BaseModel):
     item_type: ItemType | None = None
     sub_type: SubType | None = None
     data_layer: DataLayer | None = None
+
+
+class ChunkOut(BaseModel):
+    """Chunk detail powering the citation panel (Phase 2 §2.6)."""
+
+    id: str
+    item_id: str
+    item_title: str | None
+    item_ts: datetime | None
+    data_layer: DataLayer
+    section_path: str | None
+    text: str
+    file_url: str
+    prev_chunk_id: str | None
+    next_chunk_id: str | None

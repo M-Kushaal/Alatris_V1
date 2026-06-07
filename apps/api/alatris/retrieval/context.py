@@ -41,21 +41,37 @@ def _label(file_name: str | None, section_path: str | None) -> str:
     return f"{name} — {section_path}" if section_path else name
 
 
-def assemble_context(chunks: list[RetrievedChunk]) -> ContextAssembly:
-    """Build context blocks and derive primary/secondary presence and gaps."""
-    blocks = [
-        ContextBlock(
-            chunk_id=chunk.chunk_id,
-            item_id=chunk.item_id,
-            label=_label(chunk.file_name, chunk.section_path),
-            text=chunk.text,
-            data_layer=chunk.data_layer,
-            item_type=chunk.item_type,
-            sub_type=chunk.sub_type,
-            item_ts=chunk.item_ts,
+def assemble_context(
+    chunks: list[RetrievedChunk],
+    *,
+    failed_items: int = 0,
+    token_budget: int = 12000,
+) -> ContextAssembly:
+    """Build context blocks, trim to the token budget, and derive gaps.
+
+    Blocks arrive in reranked order; we keep them from the top until the budget
+    is hit and never truncate mid-block (Phase 2 §2.4).
+    """
+    blocks: list[ContextBlock] = []
+    used = 0
+    for chunk in chunks:
+        cost = len(chunk.text.split())
+        if blocks and used + cost > token_budget:
+            continue
+        used += cost
+        blocks.append(
+            ContextBlock(
+                chunk_id=chunk.chunk_id,
+                item_id=chunk.item_id,
+                label=_label(chunk.file_name, chunk.section_path),
+                text=chunk.text,
+                data_layer=chunk.data_layer,
+                item_type=chunk.item_type,
+                sub_type=chunk.sub_type,
+                item_ts=chunk.item_ts,
+            )
         )
-        for chunk in chunks
-    ]
+
     has_primary = any(block.data_layer == "primary" for block in blocks)
     has_secondary = any(block.data_layer == "secondary" for block in blocks)
 
@@ -65,6 +81,8 @@ def assemble_context(chunks: list[RetrievedChunk]) -> ContextAssembly:
             "Only secondary sources (e.g. research) matched this question; "
             "no primary deal-team source was found."
         )
+    if failed_items:
+        gaps.append(f"{failed_items} document(s) failed processing and are not searchable.")
     return ContextAssembly(
         blocks=blocks, has_primary=has_primary, has_secondary=has_secondary, gaps=gaps
     )

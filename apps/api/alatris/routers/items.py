@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from alatris.core.auth import Principal, get_current_principal, require_deal_access
 from alatris.core.config import get_settings
 from alatris.core.db import get_session
+from alatris.core.problems import ProblemException
 from alatris.core.storage import get_object_store
 from alatris.schemas.item import ItemListOut, ItemOut, ItemReclassify
 from alatris.services import items as item_service
@@ -34,14 +35,28 @@ async def upload_items(
     mode each item is enqueued for the Celery worker and returned as ``processing``.
     """
     await require_deal_access(deal_id)
-    uploads = [
-        item_service.UploadedFile(
-            filename=f.filename or "upload",
-            content_type=f.content_type,
-            data=await f.read(),
+    if len(files) > item_service.MAX_UPLOAD_FILES:
+        raise ProblemException(
+            status=400,
+            title="Too many files",
+            detail=f"At most {item_service.MAX_UPLOAD_FILES} files per request.",
         )
-        for f in files
-    ]
+    uploads = []
+    for f in files:
+        data = await f.read()
+        if len(data) > item_service.MAX_UPLOAD_BYTES:
+            raise ProblemException(
+                status=413,
+                title="File too large",
+                detail=f"{f.filename!r} exceeds the 25 MB per-file limit.",
+            )
+        uploads.append(
+            item_service.UploadedFile(
+                filename=f.filename or "upload",
+                content_type=f.content_type,
+                data=data,
+            )
+        )
     items = await item_service.create_items(session, deal_id, uploads)
 
     settings = get_settings()
@@ -68,14 +83,29 @@ async def list_deal_items(
     _principal: Annotated[Principal, Depends(get_current_principal)],
     item_type: Annotated[str | None, Query()] = None,
     sub_type: Annotated[str | None, Query()] = None,
+    data_layer: Annotated[str | None, Query()] = None,
+    item_status: Annotated[str | None, Query(alias="status")] = None,
     q: Annotated[str | None, Query()] = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    cursor: Annotated[str | None, Query()] = None,
 ) -> ItemListOut:
-    """The database-view feed: items linked to the deal, filterable."""
+    """The database-view feed: items linked to the deal, filterable + paginated."""
     await require_deal_access(deal_id)
-    items = await item_service.list_items(
-        session, deal_id, item_type=item_type, sub_type=sub_type, q=q
+    items, next_cursor = await item_service.list_items(
+        session,
+        deal_id,
+        item_type=item_type,
+        sub_type=sub_type,
+        data_layer=data_layer,
+        status=item_status,
+        q=q,
+        limit=limit,
+        cursor=cursor,
     )
-    return ItemListOut(items=[item_service.item_to_out(item, deal_id=deal_id) for item in items])
+    return ItemListOut(
+        items=[item_service.item_to_out(item, deal_id=deal_id) for item in items],
+        next_cursor=next_cursor,
+    )
 
 
 @router.get("/items/{item_id}", response_model=ItemOut)
@@ -103,6 +133,29 @@ async def reclassify_item(
     return item_service.item_to_out(item, deal_id=deal_id)
 
 
+@router.post("/items/{item_id}/retry", response_model=ItemOut)
+async def retry_item(
+    item_id: str,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    _principal: Annotated[Principal, Depends(get_current_principal)],
+) -> ItemOut:
+    """Re-run the pipeline for a failed (or any) item; force-reprocesses it."""
+    item = await item_service.retry_item(session, item_id)
+    settings = get_settings()
+    if settings.ingest_mode == "inline":
+        from alatris.pipeline.runner import run_item_pipeline
+
+        await run_item_pipeline(session, str(item.id), force=True)
+    else:
+        item.status = "processing"
+        await session.commit()
+        from alatris.workers.tasks.process_item import process_item
+
+        process_item.delay(str(item.id), True)
+    deal_id = await item_service.get_item_deal_id(session, item.id)
+    return item_service.item_to_out(item, deal_id=deal_id)
+
+
 @router.get("/items/{item_id}/raw")
 async def get_item_raw(
     item_id: str,
@@ -113,8 +166,6 @@ async def get_item_raw(
     item = await item_service.get_item(session, item_id)
     metadata = item.item_metadata or {}
     if not item.file_path:
-        from alatris.core.problems import ProblemException
-
         raise ProblemException(
             status=404, title="Raw file not found", detail="This item has no stored file."
         )

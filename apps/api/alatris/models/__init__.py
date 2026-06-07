@@ -13,6 +13,7 @@ from alatris.models.entity import Entity
 from alatris.models.item import Item
 from alatris.models.links import ItemEntityLink
 from alatris.models.participant import DealParticipant
+from alatris.models.query_log import QueryLog
 from alatris.models.subscription import ConversationSubscription
 from alatris.models.suggestion import ScopeSuggestion
 from alatris.models.sync_state import SyncState
@@ -28,6 +29,7 @@ __all__ = [
     "EntityAlias",
     "ConversationSubscription",
     "DealParticipant",
+    "QueryLog",
     "ScopeSuggestion",
     "SyncState",
 ]

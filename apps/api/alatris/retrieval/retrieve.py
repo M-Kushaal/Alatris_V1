@@ -1,23 +1,30 @@
-"""Hybrid retrieval: vector search (Qdrant) joined with PostgreSQL structured data.
+"""Hybrid retrieval: vector search + structured + keyword legs (Phase 2 §2.2).
 
-The vector store returns chunk ids + scores scoped to the deal; PostgreSQL supplies
-the chunk text, section path, and the parent item's classification/metadata so the
-context can carry data-layer tags and citations (Master §4.2 steps 2-4).
+Vector leg (Qdrant) finds semantically near chunks; a structured leg pulls every
+term-sheet chunk for comparison questions; a keyword leg ILIKEs ``content_text``
+for quoted strings and numbers in the question. Legs are merged and deduped by
+chunk id; the reranker reorders the union.
 """
 
 from __future__ import annotations
 
+import re
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from alatris.core.vectors import VectorStore, get_vector_store
 from alatris.models.chunk import Chunk
 from alatris.models.item import Item
+from alatris.models.links import ItemEntityLink
 from alatris.pipeline.embed import embed_text
+
+DEAL_LINK_TYPE = "belongs_to_deal"
+_KEYWORD_RE = re.compile(r'"([^"]+)"|(\$?\d[\d,.]*%?[a-zA-Z]{0,2})|([A-Z][A-Za-z]{2,})')
+_MAX_KEYWORDS = 6
 
 
 @dataclass
@@ -36,53 +43,96 @@ class RetrievedChunk:
     score: float
 
 
+def _to_chunk(chunk: Chunk, item: Item, score: float) -> RetrievedChunk:
+    metadata = item.item_metadata or {}
+    return RetrievedChunk(
+        chunk_id=str(chunk.id),
+        item_id=str(item.id),
+        text=chunk.chunk_text,
+        section_path=chunk.section_path,
+        item_type=item.item_type,
+        sub_type=item.sub_type,
+        data_layer=item.data_layer,
+        file_name=metadata.get("file_name"),
+        item_ts=item.item_ts,
+        score=score,
+    )
+
+
+def _deal_join(deal_id: uuid.UUID):  # type: ignore[no-untyped-def]
+    return (
+        select(Chunk, Item)
+        .join(Item, Item.id == Chunk.item_id)
+        .join(
+            ItemEntityLink,
+            and_(
+                ItemEntityLink.item_id == Item.id,
+                ItemEntityLink.entity_id == deal_id,
+                ItemEntityLink.link_type == DEAL_LINK_TYPE,
+            ),
+        )
+    )
+
+
+def _keywords(question: str) -> list[str]:
+    out: list[str] = []
+    for quoted, number, word in _KEYWORD_RE.findall(question):
+        token = quoted or number or word
+        if token and token not in out:
+            out.append(token)
+    return out[:_MAX_KEYWORDS]
+
+
 async def hybrid_retrieve(
     session: AsyncSession,
     deal_id: str,
     question: str,
     *,
+    intent: str | None = None,
     limit: int = 20,
     item_type: str | None = None,
     sub_type: str | None = None,
     data_layer: str | None = None,
     vectors: VectorStore | None = None,
 ) -> list[RetrievedChunk]:
-    """Embed the question, vector-search within the deal, and hydrate from Postgres."""
+    """Embed + vector-search, then add structured and keyword legs; merge/dedupe."""
     store = vectors or get_vector_store()
-    query_vector = embed_text(question)
+    deal_uuid = uuid.UUID(deal_id)
+
+    by_id: dict[str, RetrievedChunk] = {}
+
+    # Vector leg.
     hits = store.search(
-        query_vector,
+        embed_text(question),
         deal_id=deal_id,
         limit=limit,
         item_type=item_type,
         sub_type=sub_type,
         data_layer=data_layer,
     )
-    if not hits:
-        return []
+    if hits:
+        score_by_id = {hit.id: hit.score for hit in hits}
+        chunk_uuids = [uuid.UUID(hit.id) for hit in hits]
+        rows = (await session.execute(_deal_join(deal_uuid).where(Chunk.id.in_(chunk_uuids)))).all()
+        for chunk, item in rows:
+            by_id[str(chunk.id)] = _to_chunk(chunk, item, score_by_id.get(str(chunk.id), 0.0))
 
-    score_by_id = {hit.id: hit.score for hit in hits}
-    chunk_uuids = [uuid.UUID(hit.id) for hit in hits]
+    # Structured leg: comparison questions see every term sheet.
+    if intent == "comparison":
+        rows = (
+            await session.execute(_deal_join(deal_uuid).where(Item.sub_type == "term_sheet"))
+        ).all()
+        for chunk, item in rows:
+            by_id.setdefault(str(chunk.id), _to_chunk(chunk, item, 0.0))
 
-    stmt = select(Chunk, Item).join(Item, Item.id == Chunk.item_id).where(Chunk.id.in_(chunk_uuids))
-    rows = (await session.execute(stmt)).all()
+    # Keyword leg: ILIKE content for quoted strings / numbers / proper nouns.
+    keywords = _keywords(question)
+    if keywords:
+        clause = or_(*[Chunk.chunk_text.ilike(f"%{kw}%") for kw in keywords])
+        rows = (await session.execute(_deal_join(deal_uuid).where(clause).limit(20))).all()
+        for chunk, item in rows:
+            by_id.setdefault(str(chunk.id), _to_chunk(chunk, item, 0.0))
 
-    results: list[RetrievedChunk] = []
-    for chunk, item in rows:
-        metadata = item.item_metadata or {}
-        results.append(
-            RetrievedChunk(
-                chunk_id=str(chunk.id),
-                item_id=str(item.id),
-                text=chunk.chunk_text,
-                section_path=chunk.section_path,
-                item_type=item.item_type,
-                sub_type=item.sub_type,
-                data_layer=item.data_layer,
-                file_name=metadata.get("file_name"),
-                item_ts=item.item_ts,
-                score=score_by_id.get(str(chunk.id), 0.0),
-            )
-        )
-    results.sort(key=lambda result: result.score, reverse=True)
+    results = list(by_id.values())
+    results.sort(key=lambda r: r.score, reverse=True)
     return results

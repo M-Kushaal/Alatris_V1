@@ -17,6 +17,11 @@ dependencies = [
     "httpx",
     "python-multipart",
     "qdrant-client",
+    "pypdf",
+    "python-docx",
+    "openpyxl",
+    "beautifulsoup4",
+    "extract-msg",
 ]
 
 [dependency-groups]
@@ -53,7 +58,15 @@ disallow_incomplete_defs = true
 plugins = []
 
 [[tool.mypy.overrides]]
-module = ["celery.*", "fakeredis.*"]
+module = [
+    "celery.*",
+    "fakeredis.*",
+    "pypdf.*",
+    "docx.*",
+    "openpyxl.*",
+    "bs4.*",
+    "extract_msg.*",
+]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

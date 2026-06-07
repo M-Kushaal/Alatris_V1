@@ -27,6 +27,11 @@ class ItemOut(BaseModel):
     status: ItemStatus
     chunk_count: int = 0
     extracted_fields: dict[str, Any] = {}
+    # Rich term-sheet extraction: {field: {value, source_quote, confidence, flagged}}.
+    termsheet: dict[str, Any] = {}
+    classification_uncertain: bool = False
+    pipeline_stage: str | None = None
+    failure: dict[str, Any] | None = None
     created_at: datetime
     updated_at: datetime
     item_ts: datetime | None = None
@@ -36,6 +41,7 @@ class ItemListOut(BaseModel):
     """Envelope for item-list endpoints."""
 
     items: list[ItemOut]
+    next_cursor: str | None = None
 
 
 class ItemReclassify(BaseModel):

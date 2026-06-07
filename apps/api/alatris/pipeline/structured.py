@@ -145,23 +145,76 @@ def _conditions(text: str) -> str | None:
     return str(count) if count else None
 
 
+_EXTRACTORS = {
+    "buyer_name": _buyer,
+    "price": _price,
+    "currency": _currency,
+    "structure": _structure,
+    "consideration": _consideration,
+    "earnout": _earnout,
+    "escrow": _escrow,
+    "exclusivity_days": _exclusivity_days,
+    "governing_law": _governing_law,
+    "conditions": _conditions,
+}
+
+# Per-field confidence for the deterministic parser. Fuzzy fields (buyer name,
+# inferred structure/consideration, condition counting) are intentionally below
+# the 0.8 flag threshold so the UI surfaces them as "verify against source".
+_CONFIDENCE = {
+    "buyer_name": 0.78,
+    "price": 0.9,
+    "currency": 0.95,
+    "structure": 0.7,
+    "consideration": 0.7,
+    "earnout": 0.85,
+    "escrow": 0.9,
+    "exclusivity_days": 0.9,
+    "governing_law": 0.85,
+    "conditions": 0.6,
+}
+_FLAG_THRESHOLD = 0.8
+
+
 def extract_term_sheet_fields(text: str) -> dict[str, str]:
-    """Parse term-sheet fields from ``text``. Only found fields are included."""
-    extractors = {
-        "buyer_name": _buyer,
-        "price": _price,
-        "currency": _currency,
-        "structure": _structure,
-        "consideration": _consideration,
-        "earnout": _earnout,
-        "escrow": _escrow,
-        "exclusivity_days": _exclusivity_days,
-        "governing_law": _governing_law,
-        "conditions": _conditions,
-    }
+    """Parse term-sheet fields from ``text`` as a flat {field: value} dict."""
     result: dict[str, str] = {}
-    for field, extractor in extractors.items():
+    for field, extractor in _EXTRACTORS.items():
         value = extractor(text)
         if value:
             result[field] = value
+    return result
+
+
+def _source_quote(text: str, value: str) -> str | None:
+    """Find the line the value came from, for 'verify against source'."""
+    for line in text.splitlines():
+        if value.lower() in line.lower():
+            return line.strip()[:240]
+    needle = value.split()[0].lower() if value else ""
+    if needle:
+        for line in text.splitlines():
+            if needle in line.lower():
+                return line.strip()[:240]
+    return None
+
+
+def extract_term_sheet(text: str) -> dict[str, dict[str, object]]:
+    """Parse term-sheet fields with provenance per the LLD schema.
+
+    Each found field → ``{value, source_quote, confidence, flagged}`` where
+    ``flagged`` is True when confidence < 0.8 (rendered, never silently dropped).
+    """
+    result: dict[str, dict[str, object]] = {}
+    for field, extractor in _EXTRACTORS.items():
+        value = extractor(text)
+        if not value:
+            continue
+        confidence = _CONFIDENCE.get(field, 0.75)
+        result[field] = {
+            "value": value,
+            "source_quote": _source_quote(text, value),
+            "confidence": confidence,
+            "flagged": confidence < _FLAG_THRESHOLD,
+        }
     return result

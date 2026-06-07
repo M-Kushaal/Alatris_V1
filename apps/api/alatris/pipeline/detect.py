@@ -1,33 +1,43 @@
-"""File-type detection: the first pipeline step.
+"""File-type detection: extension + magic-byte signatures (Phase 1 §3.3).
 
-Maps a filename / content-type to a coarse ``item_type`` and whether the bytes
-are directly text-extractable. This is deterministic and model-free; the
-classifier (model call) refines sub-type and data-layer later.
+Resolves a coarse ``item_type`` (email/document/transcript) and a concrete
+``format`` that drives the extractor. Unknown/unsupported formats are flagged so
+the caller can mark the item ``status='failed'`` with reason ``unsupported_type``.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-# Extensions whose bytes are UTF-8 text we can read directly.
-_TEXT_EXTS = {
-    "txt",
-    "md",
-    "markdown",
-    "csv",
-    "json",
-    "html",
-    "htm",
-    "eml",
-    "vtt",
-    "srt",
+# format -> item_type
+_FORMAT_ITEM_TYPE = {
+    "eml": "email",
+    "msg": "email",
+    "vtt": "transcript",
+    "pdf": "document",
+    "docx": "document",
+    "xlsx": "document",
+    "image": "document",
+    "txt": "document",
 }
-# Extensions that strongly imply an email.
-_EMAIL_EXTS = {"eml", "msg"}
-# Extensions that strongly imply a meeting transcript.
-_TRANSCRIPT_EXTS = {"vtt", "srt"}
-# Binary document formats that need a parser / vision fallback.
-_DOC_EXTS = {"pdf", "doc", "docx", "ppt", "pptx", "xls", "xlsx", "png", "jpg", "jpeg", "tiff"}
+SUPPORTED_FORMATS = frozenset(_FORMAT_ITEM_TYPE)
+_TEXT_FORMATS = {"eml", "vtt", "txt"}
+
+_EXT_FORMAT = {
+    "pdf": "pdf",
+    "docx": "docx",
+    "xlsx": "xlsx",
+    "eml": "eml",
+    "msg": "msg",
+    "vtt": "vtt",
+    "txt": "txt",
+    "md": "txt",
+    "csv": "txt",
+    "png": "image",
+    "jpg": "image",
+    "jpeg": "image",
+    "tiff": "image",
+}
 
 
 @dataclass(frozen=True)
@@ -35,34 +45,65 @@ class Detection:
     """Outcome of the detect step."""
 
     extension: str
-    item_type: str  # email | transcript | document
-    is_text: bool  # True when bytes are directly decodable as text
+    format: str  # pdf|docx|xlsx|eml|msg|vtt|txt|image|unknown
+    item_type: str  # email|document|transcript (document for unknown)
+    is_text: bool
+    supported: bool
 
 
 def file_extension(filename: str) -> str:
-    """Return the lowercase extension of ``filename`` without the dot."""
     _, _, ext = filename.rpartition(".")
     return ext.lower() if ext and ext != filename else ""
 
 
-def detect(filename: str, content_type: str | None = None) -> Detection:
-    """Detect a coarse item type and text-readability from name/content-type."""
+def _sniff(data: bytes, ext_format: str | None) -> str | None:
+    """Identify a format from magic bytes; uses the extension to disambiguate zips."""
+    head = data[:8]
+    if head.startswith(b"%PDF"):
+        return "pdf"
+    if head.startswith(b"\x89PNG") or head.startswith(b"\xff\xd8\xff"):
+        return "image"
+    if head[:4] == b"PK\x03\x04":
+        # OOXML zip container: docx vs xlsx — trust the extension.
+        return ext_format if ext_format in {"docx", "xlsx"} else "docx"
+    if head[:4] == b"\xd0\xcf\x11\xe0":  # OLE compound (legacy Office / .msg)
+        return "msg" if ext_format == "msg" else None
+    # Text-ish: look for email headers / WEBVTT.
+    try:
+        prefix = data[:512].decode("utf-8", errors="ignore")
+    except Exception:
+        prefix = ""
+    if prefix.lstrip().startswith("WEBVTT"):
+        return "vtt"
+    if any(h in prefix for h in ("\nFrom:", "From:", "\nReceived:", "Message-ID:")):
+        return "eml"
+    return None
+
+
+def detect(filename: str, content_type: str | None = None, data: bytes | None = None) -> Detection:
+    """Detect the format/item-type. Magic bytes win when available."""
     ext = file_extension(filename)
+    ext_format = _EXT_FORMAT.get(ext)
 
-    if ext in _EMAIL_EXTS or (content_type or "").startswith("message/"):
-        item_type = "email"
-    elif ext in _TRANSCRIPT_EXTS:
-        item_type = "transcript"
-    else:
-        item_type = "document"
+    fmt = _sniff(data, ext_format) if data else None
+    if fmt is None:
+        fmt = ext_format
+    if fmt is None and (content_type or "").startswith("text/"):
+        fmt = "txt"
 
-    is_text = (
-        ext in _TEXT_EXTS
-        or (content_type or "").startswith("text/")
-        or content_type in {"application/json", "application/xml"}
+    if fmt is None or fmt not in SUPPORTED_FORMATS:
+        return Detection(
+            extension=ext,
+            format="unknown",
+            item_type="document",
+            is_text=False,
+            supported=False,
+        )
+
+    return Detection(
+        extension=ext,
+        format=fmt,
+        item_type=_FORMAT_ITEM_TYPE[fmt],
+        is_text=fmt in _TEXT_FORMATS,
+        supported=True,
     )
-    # Known binary doc formats are never treated as directly readable text.
-    if ext in _DOC_EXTS:
-        is_text = False
-
-    return Detection(extension=ext, item_type=item_type, is_text=is_text)

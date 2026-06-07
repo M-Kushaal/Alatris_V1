@@ -13,14 +13,14 @@ citation events stay the same.
 from __future__ import annotations
 
 import re
-from collections.abc import AsyncIterator
-from typing import Any
 
 from alatris.retrieval.context import ContextAssembly, ContextBlock
 from alatris.retrieval.intent import Intent
 
 _MAX_CITED = 5
 _SNIPPET_CHARS = 220
+_CITATION_RE = re.compile(r"\[chunk:([0-9a-fA-F-]+)\]")
+TOKEN_RE = re.compile(r"\S+\s*")
 
 _LEAD_BY_INTENT: dict[Intent, str] = {
     "lookup": "Based on the indexed sources:",
@@ -68,26 +68,28 @@ def compose_answer(
     return "\n".join(lines), cited
 
 
-async def generate_answer(
-    question: str, assembly: ContextAssembly, intent: Intent
-) -> AsyncIterator[dict[str, Any]]:
-    """Yield SSE-ready events: ``token`` (streamed text), then ``citation`` per
-    cited chunk, then a final ``done``.
+def citation_event(block: ContextBlock) -> dict[str, str]:
+    """Build the SSE citation payload for a cited block."""
+    return {
+        "type": "citation",
+        "chunk_id": block.chunk_id,
+        "item_id": block.item_id,
+        "label": block.label,
+        "data_layer": block.data_layer,
+        "snippet": _snippet(block.text),
+    }
+
+
+def validate_answer(text: str, context_chunk_ids: set[str]) -> dict[str, int]:
+    """Post-generation validation (LLD §2.5): count invalid and uncited claims.
+
+    ``invalid_citations`` = cited chunk ids not present in the supplied context.
+    ``uncited_claims`` = factual bullet lines that carry no ``[chunk:]`` marker.
+    Both must be 0 for the Phase 2 Exit Gate.
     """
-    text, cited = compose_answer(question, assembly, intent)
-
-    # Stream the text as tokens (word + trailing whitespace preserved).
-    for token in re.findall(r"\S+\s*", text):
-        yield {"type": "token", "text": token}
-
-    for block in cited:
-        yield {
-            "type": "citation",
-            "chunk_id": block.chunk_id,
-            "item_id": block.item_id,
-            "label": block.label,
-            "data_layer": block.data_layer,
-            "snippet": _snippet(block.text),
-        }
-
-    yield {"type": "done"}
+    cited_ids = set(_CITATION_RE.findall(text))
+    invalid = sum(1 for cid in cited_ids if cid not in context_chunk_ids)
+    uncited = sum(
+        1 for line in text.splitlines() if line.strip().startswith("- ") and "[chunk:" not in line
+    )
+    return {"uncited_claims": uncited, "invalid_citations": invalid}

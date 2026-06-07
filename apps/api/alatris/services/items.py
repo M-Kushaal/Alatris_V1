@@ -19,9 +19,12 @@ from alatris.models.entity import Entity
 from alatris.models.item import Item
 from alatris.models.links import ItemEntityLink
 from alatris.pipeline.detect import detect
+from alatris.pipeline.structured import extract_term_sheet
 from alatris.schemas.item import ItemOut, ItemReclassify
 
 DEAL_LINK_TYPE = "belongs_to_deal"
+MAX_UPLOAD_FILES = 50
+MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # 25 MB per file
 
 
 @dataclass(frozen=True)
@@ -59,6 +62,10 @@ def item_to_out(item: Item, deal_id: str | None = None) -> ItemOut:
         status=item.status,  # type: ignore[arg-type]
         chunk_count=int(metadata.get("chunk_count", 0)),
         extracted_fields=metadata.get("extracted_fields", {}),
+        termsheet=metadata.get("termsheet", {}),
+        classification_uncertain=bool(metadata.get("classification_uncertain", False)),
+        pipeline_stage=metadata.get("pipeline_stage"),
+        failure=metadata.get("failure"),
         created_at=item.created_at,
         updated_at=item.updated_at,
         item_ts=item.item_ts,
@@ -105,7 +112,7 @@ async def create_items(
 
     created: list[Item] = []
     for upload in uploads:
-        detection = detect(upload.filename, upload.content_type)
+        detection = detect(upload.filename, upload.content_type, upload.data)
         item = Item(
             item_type=detection.item_type,
             sub_type=None,
@@ -150,11 +157,25 @@ async def list_items(
     *,
     item_type: str | None = None,
     sub_type: str | None = None,
+    data_layer: str | None = None,
+    status: str | None = None,
     q: str | None = None,
-) -> list[Item]:
-    """List items linked to a deal, newest first, with optional filters."""
+    limit: int = 50,
+    cursor: str | None = None,
+) -> tuple[list[Item], str | None]:
+    """List items linked to a deal with filters, sort, and an offset cursor.
+
+    Sort: ``item_ts desc nulls last, created_at desc``. Returns ``(items,
+    next_cursor)`` where ``next_cursor`` is an opaque offset token or None.
+    """
     await _require_deal(session, deal_id)
     parsed = uuid.UUID(deal_id)
+    offset = 0
+    if cursor:
+        try:
+            offset = max(int(cursor), 0)
+        except ValueError:
+            offset = 0
 
     stmt = (
         select(Item)
@@ -163,18 +184,26 @@ async def list_items(
             ItemEntityLink.entity_id == parsed,
             ItemEntityLink.link_type == DEAL_LINK_TYPE,
         )
-        .order_by(Item.created_at.desc())
+        .order_by(Item.item_ts.desc().nullslast(), Item.created_at.desc())
     )
     if item_type:
         stmt = stmt.where(Item.item_type == item_type)
     if sub_type:
         stmt = stmt.where(Item.sub_type == sub_type)
+    if data_layer:
+        stmt = stmt.where(Item.data_layer == data_layer)
+    if status:
+        stmt = stmt.where(Item.status == status)
     if q:
         like = f"%{q}%"
         stmt = stmt.where(or_(Item.content_text.ilike(like), Item.source_ref.ilike(like)))
 
-    result = await session.execute(stmt)
-    return list(result.scalars().all())
+    stmt = stmt.offset(offset).limit(limit + 1)
+    rows = list((await session.execute(stmt)).scalars().all())
+    has_more = len(rows) > limit
+    items = rows[:limit]
+    next_cursor = str(offset + limit) if has_more else None
+    return items, next_cursor
 
 
 async def get_item(session: AsyncSession, item_id: str) -> Item:
@@ -191,16 +220,36 @@ async def get_item(session: AsyncSession, item_id: str) -> Item:
 
 
 async def reclassify_item(session: AsyncSession, item_id: str, payload: ItemReclassify) -> Item:
-    """Apply a manual reclassification to an item and flag it as manual."""
+    """Apply a manual reclassification; re-run or clear term-sheet extraction.
+
+    On a sub_type change to ``term_sheet`` the structured fields are recomputed
+    from the stored text; changing away from ``term_sheet`` clears them.
+    """
     item = await get_item(session, item_id)
+    old_sub_type = item.sub_type
     if payload.item_type is not None:
         item.item_type = payload.item_type
     if payload.sub_type is not None:
         item.sub_type = payload.sub_type
     if payload.data_layer is not None:
         item.data_layer = payload.data_layer
-    item.item_metadata = {**(item.item_metadata or {}), "manual_classification": True}
+
+    metadata = {**(item.item_metadata or {}), "manual_classification": True}
+    if item.sub_type == "term_sheet" and old_sub_type != "term_sheet":
+        termsheet = extract_term_sheet(item.content_text or "")
+        metadata["termsheet"] = termsheet
+        metadata["extracted_fields"] = {k: v["value"] for k, v in termsheet.items()}
+    elif old_sub_type == "term_sheet" and item.sub_type != "term_sheet":
+        metadata.pop("termsheet", None)
+        metadata.pop("extracted_fields", None)
+    item.item_metadata = metadata
+
     await session.flush()
     # updated_at is recomputed server-side on update; reload to avoid lazy IO.
     await session.refresh(item)
     return item
+
+
+async def retry_item(session: AsyncSession, item_id: str) -> Item:
+    """Validate an item exists for retry; the router re-runs/enqueues the pipeline."""
+    return await get_item(session, item_id)

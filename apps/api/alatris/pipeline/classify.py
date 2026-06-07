@@ -36,6 +36,9 @@ _SUBTYPE_BY_EXT: dict[str, str] = {
 _SECONDARY_SUBTYPES = {"research"}
 
 
+_UNCERTAIN_THRESHOLD = 0.7
+
+
 @dataclass(frozen=True)
 class Classification:
     """Outcome of the classify step."""
@@ -43,6 +46,8 @@ class Classification:
     item_type: str
     sub_type: SubType
     data_layer: str  # primary | secondary
+    confidence: float
+    uncertain: bool
 
 
 def _match_subtype(haystack: str) -> SubType:
@@ -53,19 +58,39 @@ def _match_subtype(haystack: str) -> SubType:
 
 
 def classify_item(text: str, filename: str, detection: Detection) -> Classification:
-    """Classify an item from its extracted text, filename, and detection."""
+    """Classify an item from its extracted text, filename, and detection.
+
+    Confidence is deterministic in Phase 1: email/transcript are decided by magic
+    bytes (1.0); a keyword sub-type hit is high; an extension-only hint or no hit
+    is low and sets ``uncertain`` so the UI prompts for confirmation. A real model
+    on the gateway ``classify`` route replaces this later.
+    """
     item_type = detection.item_type
+
+    # Email/transcript are deterministic from detection — fully confident.
+    if item_type in {"email", "transcript"}:
+        return Classification(
+            item_type=item_type,
+            sub_type=None,
+            data_layer="primary",
+            confidence=1.0,
+            uncertain=False,
+        )
 
     # Pad with spaces so single-token needles like " nda " match at boundaries.
     haystack = f" {filename.lower()} {text.lower()} "
     sub_type = _match_subtype(haystack)
-    if sub_type is None:
+    if sub_type is not None:
+        confidence = 0.85
+    else:
         sub_type = _SUBTYPE_BY_EXT.get(detection.extension)
-
-    # Emails and transcripts are conversational primary data and carry no sub-type
-    # unless a clear document keyword (e.g. a pasted term sheet) was found.
-    if item_type in {"email", "transcript"} and sub_type is None:
-        sub_type = None
+        confidence = 0.6 if sub_type is not None else 0.5
 
     data_layer = "secondary" if sub_type in _SECONDARY_SUBTYPES else "primary"
-    return Classification(item_type=item_type, sub_type=sub_type, data_layer=data_layer)
+    return Classification(
+        item_type=item_type,
+        sub_type=sub_type,
+        data_layer=data_layer,
+        confidence=confidence,
+        uncertain=confidence < _UNCERTAIN_THRESHOLD,
+    )

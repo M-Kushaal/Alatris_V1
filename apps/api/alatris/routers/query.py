@@ -1,31 +1,57 @@
-"""Query router: streamed, cited answers over a deal's corpus (SSE)."""
+"""Query router: streamed cited answers (SSE), query log, and chunk detail."""
 
 from __future__ import annotations
 
 import json
+import time
+import uuid
 from collections.abc import AsyncIterator
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
+from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from alatris.core.auth import Principal, get_current_principal, require_deal_access
 from alatris.core.db import get_session
-from alatris.retrieval.answer import generate_answer
+from alatris.core.problems import ProblemException
+from alatris.models.chunk import Chunk
+from alatris.models.item import Item
+from alatris.models.links import ItemEntityLink
+from alatris.models.query_log import QueryLog
+from alatris.retrieval.answer import TOKEN_RE, citation_event, compose_answer, validate_answer
 from alatris.retrieval.context import assemble_context
 from alatris.retrieval.intent import classify_intent
 from alatris.retrieval.rerank import rerank
 from alatris.retrieval.retrieve import hybrid_retrieve
-from alatris.schemas.query import QueryRequest
+from alatris.schemas.query import ChunkOut, QueryRequest
 from alatris.services import deals as deal_service
 
 router = APIRouter(prefix="/v1", tags=["query"])
 
+DEAL_LINK_TYPE = "belongs_to_deal"
+
 
 def _sse(event: dict[str, Any]) -> str:
-    """Format an event dict as a Server-Sent Events frame."""
     return f"event: {event['type']}\ndata: {json.dumps(event)}\n\n"
+
+
+async def _failed_item_count(session: AsyncSession, deal_id: uuid.UUID) -> int:
+    stmt = (
+        select(func.count())
+        .select_from(Item)
+        .join(
+            ItemEntityLink,
+            and_(
+                ItemEntityLink.item_id == Item.id,
+                ItemEntityLink.entity_id == deal_id,
+                ItemEntityLink.link_type == DEAL_LINK_TYPE,
+            ),
+        )
+        .where(Item.status == "failed")
+    )
+    return int((await session.execute(stmt)).scalar_one())
 
 
 @router.post("/deals/{deal_id}/query")
@@ -37,28 +63,62 @@ async def query_deal(
 ) -> StreamingResponse:
     """Answer a question over the deal's corpus, streaming tokens + citations.
 
-    All database work (deal check + hybrid retrieval) happens here, before the
+    All DB work (retrieval, validation, query-log write) happens here before the
     response streams, so the SSE generator needs no live session.
     """
     await require_deal_access(deal_id)
     await deal_service.get_deal(session, deal_id)  # 404s on unknown/invalid id
 
+    started = time.perf_counter()
     intent = classify_intent(payload.question)
     chunks = await hybrid_retrieve(
         session,
         deal_id,
         payload.question,
+        intent=intent,
         item_type=payload.item_type,
         sub_type=payload.sub_type,
         data_layer=payload.data_layer,
     )
     reranked = rerank(payload.question, chunks)
-    assembly = assemble_context(reranked)
+    failed = await _failed_item_count(session, uuid.UUID(deal_id))
+    assembly = assemble_context(reranked, failed_items=failed)
+    retrieval_ms = int((time.perf_counter() - started) * 1000)
+
+    text, cited = compose_answer(payload.question, assembly, intent)
+    metrics = validate_answer(text, {b.chunk_id for b in assembly.blocks})
+    latency_ms = int((time.perf_counter() - started) * 1000)
+
+    session.add(
+        QueryLog(
+            deal_id=uuid.UUID(deal_id),
+            question=payload.question,
+            intent=intent,
+            latency_ms=latency_ms,
+            first_token_ms=retrieval_ms,
+            retrieval_ms=retrieval_ms,
+            uncited_claims=metrics["uncited_claims"],
+            invalid_citations=metrics["invalid_citations"],
+        )
+    )
+    await session.flush()
+
+    done = {
+        "type": "done",
+        "retrieval_ms": retrieval_ms,
+        "first_token_ms": retrieval_ms,
+        "latency_ms": latency_ms,
+        "sources": len(cited),
+        **metrics,
+    }
 
     async def event_stream() -> AsyncIterator[str]:
         yield _sse({"type": "intent", "intent": intent})
-        async for event in generate_answer(payload.question, assembly, intent):
-            yield _sse(event)
+        for token in TOKEN_RE.findall(text):
+            yield _sse({"type": "token", "text": token})
+        for block in cited:
+            yield _sse(citation_event(block))
+        yield _sse(done)
 
     return StreamingResponse(
         event_stream(),
@@ -68,4 +128,43 @@ async def query_deal(
             "Connection": "keep-alive",
             "X-Accel-Buffering": "no",
         },
+    )
+
+
+@router.get("/chunks/{chunk_id}", response_model=ChunkOut)
+async def get_chunk(
+    chunk_id: str,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    _principal: Annotated[Principal, Depends(get_current_principal)],
+) -> ChunkOut:
+    """Chunk detail + prev/next neighbours for the citation panel."""
+    try:
+        parsed = uuid.UUID(chunk_id)
+    except ValueError:
+        raise ProblemException(status=404, title="Chunk not found", detail="Invalid id.") from None
+
+    chunk = await session.get(Chunk, parsed)
+    if chunk is None:
+        raise ProblemException(status=404, title="Chunk not found", detail="No such chunk.")
+    item = await session.get(Item, chunk.item_id)
+    if item is None:  # pragma: no cover - FK guarantees presence
+        raise ProblemException(status=404, title="Item not found", detail="No such item.")
+
+    async def neighbour(index: int) -> str | None:
+        stmt = select(Chunk.id).where(Chunk.item_id == chunk.item_id, Chunk.chunk_index == index)
+        row = (await session.execute(stmt)).first()
+        return str(row[0]) if row else None
+
+    metadata = item.item_metadata or {}
+    return ChunkOut(
+        id=str(chunk.id),
+        item_id=str(item.id),
+        item_title=metadata.get("file_name"),
+        item_ts=item.item_ts,
+        data_layer=item.data_layer,  # type: ignore[arg-type]
+        section_path=chunk.section_path,
+        text=chunk.chunk_text,
+        file_url=f"/v1/items/{item.id}/raw",
+        prev_chunk_id=await neighbour(chunk.chunk_index - 1),
+        next_chunk_id=await neighbour(chunk.chunk_index + 1),
     )
