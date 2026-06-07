@@ -7,7 +7,13 @@ the caller can mark the item ``status='failed'`` with reason ``unsupported_type`
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
+
+# A transcript line: a short speaker label followed by a colon and some text,
+# e.g. "Banker: Welcome everyone." Used to spot .txt transcripts (only .vtt is
+# unambiguous from its header).
+_SPEAKER_LINE = re.compile(r"^\s*[A-Z][\w .'\-]{0,40}:\s+\S")
 
 # format -> item_type
 _FORMAT_ITEM_TYPE = {
@@ -49,6 +55,19 @@ class Detection:
     item_type: str  # email|document|transcript (document for unknown)
     is_text: bool
     supported: bool
+
+
+def looks_like_transcript(text: str) -> bool:
+    """True when plain text reads as a speaker-labelled transcript.
+
+    Requires at least three speaker lines and that they make up most of the
+    non-empty lines, so prose with the odd ``Name:`` line isn't misread.
+    """
+    non_empty = [line for line in text.splitlines() if line.strip()]
+    if len(non_empty) < 3:
+        return False
+    speaker_lines = sum(1 for line in non_empty if _SPEAKER_LINE.match(line))
+    return speaker_lines >= 3 and speaker_lines >= len(non_empty) * 0.6
 
 
 def file_extension(filename: str) -> str:
@@ -100,10 +119,18 @@ def detect(filename: str, content_type: str | None = None, data: bytes | None = 
             supported=False,
         )
 
+    item_type = _FORMAT_ITEM_TYPE[fmt]
+    # A .txt that reads as a speaker-labelled transcript is a transcript, not a
+    # plain document (only .vtt is unambiguous from its header).
+    if fmt == "txt" and data is not None:
+        text = data.decode("utf-8", errors="ignore")
+        if looks_like_transcript(text):
+            item_type = "transcript"
+
     return Detection(
         extension=ext,
         format=fmt,
-        item_type=_FORMAT_ITEM_TYPE[fmt],
+        item_type=item_type,
         is_text=fmt in _TEXT_FORMATS,
         supported=True,
     )

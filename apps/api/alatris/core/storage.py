@@ -29,6 +29,14 @@ class ObjectStore(Protocol):
         """Remove the object at ``key`` if it exists (no error if already gone)."""
         ...
 
+    def signed_url(self, key: str, *, ttl: int = 3600) -> str:
+        """Return a time-limited URL to fetch the object directly.
+
+        Backends that serve bytes through the API (the local backend) do not sign
+        URLs — the API streams them instead — and raise ``NotImplementedError``.
+        """
+        ...
+
 
 class LocalObjectStore:
     """Filesystem-backed object store rooted at a base directory.
@@ -60,6 +68,13 @@ class LocalObjectStore:
     def delete(self, key: str) -> None:
         target = self._resolve(key)
         target.unlink(missing_ok=True)
+
+    def signed_url(self, key: str, *, ttl: int = 3600) -> str:
+        # The local backend has no signing; the API streams bytes via the item
+        # ``/file`` (or ``/raw``) route instead of handing out a direct URL.
+        raise NotImplementedError(
+            "local object store serves files through the API, not via signed URLs"
+        )
 
 
 _store: ObjectStore | None = None

@@ -14,8 +14,8 @@ plain language with cited answers. Monorepo: `apps/api` (FastAPI + Celery),
 |---|---|---|
 | 0 | Foundation | ✅ done (committed + pushed) |
 | — | Schema alignment to LLD (migration 0002) | ✅ done (committed + pushed) |
-| 1 | Ingestion core | ✅ done + **hardened to spec (Tier-A)**: real parsers (pypdf/python-docx/openpyxl/bs4/extract-msg), magic-byte detect, eml attachments→child items, classification confidence/uncertain, rich term-sheet `{value,source_quote,confidence,flagged}`, pipeline_stage, upload caps, status filter + cursor pagination, retry endpoint, **per-file upload progress**, **post-upload confirm dialog**, **golden set + demo-set generator + classification eval + consistency check** |
-| 2 | Query & retrieval | ✅ done + **hardened to spec (Tier-A)**: structured + keyword retrieval legs, context token budget + failed-item gap, citation validation (uncited/invalid on `done`), `query_log` (migration 0003), `GET /v1/chunks/{id}`, **answer eval harness + `questions.yaml`** |
+| 1 | Ingestion core | ✅ done + **hardened to spec (Tier-A)**: real parsers (pypdf/python-docx/openpyxl/bs4/extract-msg), magic-byte detect, eml attachments→child items, classification confidence/uncertain, rich term-sheet `{value,source_quote,confidence,flagged}`, pipeline_stage, upload caps, status filter + cursor pagination, retry endpoint, **per-file upload progress**, **post-upload confirm dialog**, **golden set + demo-set generator + classification eval + consistency check**, **virtualised TanStack data-table (general + structured Term Sheets columns)**, **per-item content overview + in-document search** (`GET /v1/items/{id}/content`), **`/items/{id}/file` + `signed_url`**, **`.txt` transcript speaker-turn parsing** |
+| 2 | Query & retrieval | ✅ done + **hardened to spec (Tier-A)**: structured + keyword retrieval legs, context token budget + failed-item gap, citation validation (uncited/invalid on `done`), `query_log` (migration 0003), `GET /v1/chunks/{id}`, **answer eval harness + `questions.yaml`**, **SSE `error` event** |
 | — | Structured extraction + dashboard + premium UI haul | ✅ done |
 | 3 | Intelligence layer (entities, resolution, graph, review queue) | ⛔ next |
 | 4 | Auto-ingest & scoping (MS Graph + Gmail/Drive OAuth, BCC) | ⛔ later (needs external creds) |
@@ -82,7 +82,7 @@ npm run dev   # http://localhost:3000  (NEXT_PUBLIC_API_URL defaults to :8000)
   for a Docker host: `cp .env.example .env && docker compose up --build`.
 
 ## 5. Verification (all green as of last run)
-- API: `uv run ruff check . && uv run ruff format --check . && uv run mypy alatris && uv run pytest -q` → **65 passed**.
+- API: `uv run ruff check . && uv run ruff format --check . && uv run mypy alatris && uv run pytest -q` → **69 passed**.
 - Golden set: `uv run pytest tests/golden -q` (14 deterministic parse/chunk/classify assertions vs stored expectations).
 - Evals (Exit-Gate scaffolding, runnable now): `uv run python scripts/eval_classification.py` (100% on the golden set, deterministic); `scripts/eval_answers.py --api …` (drives the live SSE endpoint, prints pass table + latency p50/p95); `scripts/check_consistency.py` (vector vs chunk count); `scripts/make_demo_set.py` (30-file batch).
 - Offline migration render: `uv run alembic upgrade head --sql`.

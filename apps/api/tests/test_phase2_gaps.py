@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 
+import pytest
 from httpx import AsyncClient
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
@@ -50,6 +51,23 @@ async def test_query_log_written(client: AsyncClient, session_factory: async_ses
     async with session_factory() as session:
         count = (await session.execute(select(func.count()).select_from(QueryLog))).scalar_one()
     assert count >= 1
+
+
+async def test_query_emits_sse_error_event(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deal_id = await _deal_with_ts(client)
+
+    def boom(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("retrieval exploded")
+
+    # Force a failure during retrieval; the endpoint should still answer 200 with
+    # a structured SSE error event rather than a bare HTTP 500.
+    monkeypatch.setattr("alatris.routers.query.rerank", boom)
+    resp = await client.post(f"/v1/deals/{deal_id}/query", json={"question": "anything"})
+    assert resp.status_code == 200
+    assert '"type": "error"' in resp.text
+    assert '"status": 500' in resp.text
 
 
 async def test_chunk_endpoint_powers_citation_panel(client: AsyncClient) -> None:

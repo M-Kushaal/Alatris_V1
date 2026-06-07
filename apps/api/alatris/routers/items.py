@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Query, Response, UploadFile, status
+from fastapi.responses import RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from alatris.core.auth import Principal, get_current_principal, require_deal_access
@@ -195,18 +196,13 @@ async def get_item_content(
     )
 
 
-@router.get("/items/{item_id}/raw")
-async def get_item_raw(
-    item_id: str,
-    session: Annotated[AsyncSession, Depends(get_session)],
-    _principal: Annotated[Principal, Depends(get_current_principal)],
-) -> Response:
-    """Stream the raw uploaded bytes for an item (source viewer / download)."""
+async def _stream_item_bytes(session: AsyncSession, item_id: str) -> Response:
+    """Stream an item's stored bytes from the local object store."""
     item = await item_service.get_item(session, item_id)
     metadata = item.item_metadata or {}
     if not item.file_path:
         raise ProblemException(
-            status=404, title="Raw file not found", detail="This item has no stored file."
+            status=404, title="File not found", detail="This item has no stored file."
         )
     data = get_object_store().get(item.file_path)
     media_type = metadata.get("content_type") or "application/octet-stream"
@@ -216,3 +212,36 @@ async def get_item_raw(
         media_type=media_type,
         headers={"Content-Disposition": f'inline; filename="{filename}"'},
     )
+
+
+@router.get("/items/{item_id}/file")
+async def get_item_file(
+    item_id: str,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    _principal: Annotated[Principal, Depends(get_current_principal)],
+) -> Response:
+    """Serve an item's file (Phase 1 §3.2).
+
+    Local backend streams the bytes; an S3/R2 backend 302-redirects to a
+    time-limited signed URL so the client fetches directly from the store.
+    """
+    settings = get_settings()
+    if settings.storage_backend != "local":
+        item = await item_service.get_item(session, item_id)
+        if not item.file_path:
+            raise ProblemException(
+                status=404, title="File not found", detail="This item has no stored file."
+            )
+        url = get_object_store().signed_url(item.file_path)
+        return RedirectResponse(url, status_code=302)
+    return await _stream_item_bytes(session, item_id)
+
+
+@router.get("/items/{item_id}/raw")
+async def get_item_raw(
+    item_id: str,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    _principal: Annotated[Principal, Depends(get_current_principal)],
+) -> Response:
+    """Stream the raw uploaded bytes for an item (source viewer / download)."""
+    return await _stream_item_bytes(session, item_id)

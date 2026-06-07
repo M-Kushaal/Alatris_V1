@@ -383,6 +383,7 @@ export async function streamQuery(
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
+  let streamError: ApiError | null = null;
 
   const handleFrame = (frame: string) => {
     const dataLine = frame
@@ -408,6 +409,15 @@ export async function streamQuery(
       case "done":
         handlers.onDone?.(event as unknown as QueryDone);
         break;
+      case "error": {
+        const problem = event.problem as ProblemDetail | undefined;
+        streamError = new ApiError(
+          problem?.title ?? "The query failed.",
+          problem?.status ?? 500,
+          problem
+        );
+        break;
+      }
     }
   };
 
@@ -420,5 +430,10 @@ export async function streamQuery(
       handleFrame(buffer.slice(0, split));
       buffer = buffer.slice(split + 2);
     }
+  }
+
+  // An in-stream error event surfaces as a thrown error for the caller's catch.
+  if (streamError) {
+    throw streamError;
   }
 }

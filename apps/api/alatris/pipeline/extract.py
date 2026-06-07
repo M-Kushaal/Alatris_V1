@@ -17,7 +17,7 @@ from datetime import datetime
 from typing import Any, Literal
 
 from alatris.core.gateway import Gateway, get_gateway
-from alatris.pipeline.detect import Detection
+from alatris.pipeline.detect import Detection, looks_like_transcript
 
 ExtractionMethod = Literal["parser", "vision", "failed"]
 _MIN_CHARS_PER_PAGE = 200
@@ -188,6 +188,32 @@ def _extract_vtt(data: bytes) -> Extraction:
     )
 
 
+def _extract_txt(data: bytes) -> Extraction:
+    raw = _decode(data)
+    if not looks_like_transcript(raw):
+        return Extraction(text=raw, method="parser")
+    # Speaker-labelled transcript: parse "Name: text" turns like a VTT cue.
+    turns: list[dict[str, str]] = []
+    text_lines: list[str] = []
+    for line in raw.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        speaker = ""
+        content = stripped
+        if ":" in stripped:
+            head, _, rest = stripped.partition(":")
+            if len(head) <= 48:
+                speaker, content = head.strip(), rest.strip()
+        turns.append({"speaker": speaker, "text": content})
+        text_lines.append(f"{speaker}: {content}" if speaker else content)
+    return Extraction(
+        text="\n".join(text_lines).strip(),
+        method="parser",
+        metadata={"transcript": {"turns": turns}},
+    )
+
+
 def extract_text(
     data: bytes,
     detection: Detection,
@@ -211,7 +237,7 @@ def extract_text(
         if fmt == "vtt":
             return _extract_vtt(data)
         if fmt == "txt":
-            return Extraction(text=_decode(data), method="parser")
+            return _extract_txt(data)
         if fmt == "image":
             result = gw.complete("vision", [{"role": "user", "content": "extract"}])
             vtext = str(result.get("text", "")).strip()

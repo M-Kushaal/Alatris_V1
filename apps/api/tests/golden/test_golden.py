@@ -8,8 +8,6 @@ Model-dependent accuracy (the Exit-Gate ≥90% number) is measured separately by
 deterministic parsing/chunking behaviour so regressions are caught in CI.
 
 DEVIATIONS asserted here (intentional, documented):
-- A ``.txt`` transcript is classified as a *document*; only ``.vtt`` auto-routes
-  to ``transcript`` (txt speaker-turn parsing is not implemented).
 - Term-sheet structured extraction is the deterministic regex parser; the
   ``structured`` gateway route is the seam for a real model.
 """

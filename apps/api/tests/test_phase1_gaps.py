@@ -37,6 +37,16 @@ def test_classify_uncertain_on_neutral_doc() -> None:
     assert result.uncertain is True
 
 
+def test_txt_transcript_detected() -> None:
+    transcript = b"Alice: Hello everyone.\nBob: Hi Alice.\nAlice: Let's begin the review.\n"
+    detection = detect("call.txt", "text/plain", transcript)
+    assert detection.format == "txt"
+    assert detection.item_type == "transcript"
+    # A plain prose .txt stays a document.
+    prose = b"This is just a paragraph of notes without any speakers at all."
+    assert detect("memo.txt", "text/plain", prose).item_type == "document"
+
+
 def test_structured_rich_shape_and_flags() -> None:
     fields = extract_term_sheet(
         "Buyer Apex Capital offers a purchase price of $100m for a share purchase."
@@ -129,6 +139,18 @@ async def test_item_content_endpoint(client: AsyncClient) -> None:
     assert "Section two" in body["content_text"]
     assert len(body["chunks"]) >= 1
     assert all("text" in chunk for chunk in body["chunks"])
+
+
+async def test_item_file_endpoint_streams_local(client: AsyncClient) -> None:
+    deal_id = await _deal(client, "File Co")
+    upload = await client.post(
+        f"/v1/deals/{deal_id}/items",
+        files=[("files", ("doc.txt", b"hello bytes", "text/plain"))],
+    )
+    item_id = upload.json()["items"][0]["id"]
+    resp = await client.get(f"/v1/items/{item_id}/file")
+    assert resp.status_code == 200
+    assert resp.content == b"hello bytes"
 
 
 async def test_list_status_filter_and_pagination(client: AsyncClient) -> None:

@@ -310,8 +310,8 @@ def golden_corpus() -> list[SampleFile]:
         )
     )
 
-    # 9. Transcript-style .txt. NOTE: only .vtt auto-classifies as transcript;
-    #    a .txt is treated as a document (see DEVIATIONS in the golden test).
+    # 9. Transcript-style .txt — speaker-labelled lines are parsed into turns and
+    #    the item is classified as a transcript (not just a plain document).
     files.append(
         SampleFile(
             name="call_notes.txt",
@@ -322,8 +322,7 @@ def golden_corpus() -> list[SampleFile]:
                 b"CFO: Gross margin has been stable around 40 percent.\n"
             ),
             content_type="text/plain",
-            expect=Expect(fmt="txt", item_type="document"),
-            note="txt transcript parsing is not implemented; treated as a document",
+            expect=Expect(fmt="txt", item_type="transcript"),
         )
     )
 

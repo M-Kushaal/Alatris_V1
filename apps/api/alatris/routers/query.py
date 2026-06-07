@@ -33,8 +33,30 @@ router = APIRouter(prefix="/v1", tags=["query"])
 DEAL_LINK_TYPE = "belongs_to_deal"
 
 
+_SSE_HEADERS = {
+    "Cache-Control": "no-cache",
+    "Connection": "keep-alive",
+    "X-Accel-Buffering": "no",
+}
+
+
 def _sse(event: dict[str, Any]) -> str:
     return f"event: {event['type']}\ndata: {json.dumps(event)}\n\n"
+
+
+def _error_stream(detail: str) -> StreamingResponse:
+    """An SSE response carrying a single ``error`` event (Phase 2 §2.6)."""
+    problem = {
+        "type": "about:blank",
+        "title": "Query failed",
+        "status": 500,
+        "detail": detail,
+    }
+
+    async def stream() -> AsyncIterator[str]:
+        yield _sse({"type": "error", "problem": problem})
+
+    return StreamingResponse(stream(), media_type="text/event-stream", headers=_SSE_HEADERS)
 
 
 async def _failed_item_count(session: AsyncSession, deal_id: uuid.UUID) -> int:
@@ -70,38 +92,43 @@ async def query_deal(
     await deal_service.get_deal(session, deal_id)  # 404s on unknown/invalid id
 
     started = time.perf_counter()
-    intent = classify_intent(payload.question)
-    chunks = await hybrid_retrieve(
-        session,
-        deal_id,
-        payload.question,
-        intent=intent,
-        item_type=payload.item_type,
-        sub_type=payload.sub_type,
-        data_layer=payload.data_layer,
-    )
-    reranked = rerank(payload.question, chunks)
-    failed = await _failed_item_count(session, uuid.UUID(deal_id))
-    assembly = assemble_context(reranked, failed_items=failed)
-    retrieval_ms = int((time.perf_counter() - started) * 1000)
-
-    text, cited = compose_answer(payload.question, assembly, intent)
-    metrics = validate_answer(text, {b.chunk_id for b in assembly.blocks})
-    latency_ms = int((time.perf_counter() - started) * 1000)
-
-    session.add(
-        QueryLog(
-            deal_id=uuid.UUID(deal_id),
-            question=payload.question,
+    try:
+        intent = classify_intent(payload.question)
+        chunks = await hybrid_retrieve(
+            session,
+            deal_id,
+            payload.question,
             intent=intent,
-            latency_ms=latency_ms,
-            first_token_ms=retrieval_ms,
-            retrieval_ms=retrieval_ms,
-            uncited_claims=metrics["uncited_claims"],
-            invalid_citations=metrics["invalid_citations"],
+            item_type=payload.item_type,
+            sub_type=payload.sub_type,
+            data_layer=payload.data_layer,
         )
-    )
-    await session.flush()
+        reranked = rerank(payload.question, chunks)
+        failed = await _failed_item_count(session, uuid.UUID(deal_id))
+        assembly = assemble_context(reranked, failed_items=failed)
+        retrieval_ms = int((time.perf_counter() - started) * 1000)
+
+        text, cited = compose_answer(payload.question, assembly, intent)
+        metrics = validate_answer(text, {b.chunk_id for b in assembly.blocks})
+        latency_ms = int((time.perf_counter() - started) * 1000)
+
+        session.add(
+            QueryLog(
+                deal_id=uuid.UUID(deal_id),
+                question=payload.question,
+                intent=intent,
+                latency_ms=latency_ms,
+                first_token_ms=retrieval_ms,
+                retrieval_ms=retrieval_ms,
+                uncited_claims=metrics["uncited_claims"],
+                invalid_citations=metrics["invalid_citations"],
+            )
+        )
+        await session.flush()
+    except Exception:  # pragma: no cover - defensive; surfaced as an SSE error
+        # Stream a structured error event rather than a bare HTTP 500 so the
+        # client's stream handler can render it (Phase 2 §2.6).
+        return _error_stream("An error occurred while answering this question.")
 
     done = {
         "type": "done",
@@ -123,11 +150,7 @@ async def query_deal(
     return StreamingResponse(
         event_stream(),
         media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        },
+        headers=_SSE_HEADERS,
     )
 
 
