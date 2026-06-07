@@ -33,6 +33,7 @@ import {
   type ItemType,
   type SubType,
 } from "@/lib/api";
+import { TERM_SHEET_FIELDS, fieldValue } from "@/lib/term-sheet";
 
 const ITEM_TYPES: ItemType[] = ["email", "document", "transcript"];
 const SUB_TYPES: SubType[] = [
@@ -88,7 +89,10 @@ export function ItemDrawer({
     return null;
   }
 
-  const fields = Object.entries(item.extracted_fields ?? {});
+  const fields = TERM_SHEET_FIELDS.map((field) => ({
+    label: field.label,
+    value: fieldValue(item.extracted_fields, field.key),
+  })).filter((field) => field.value !== null);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -175,11 +179,11 @@ export function ItemDrawer({
               <p className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
                 Extracted fields
               </p>
-              <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-sm">
-                {fields.map(([key, value]) => (
-                  <div key={key} className="contents">
-                    <dt className="text-muted-foreground">{key}</dt>
-                    <dd className="text-foreground">{String(value)}</dd>
+              <dl className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-sm">
+                {fields.map((field) => (
+                  <div key={field.label} className="contents">
+                    <dt className="text-muted-foreground">{field.label}</dt>
+                    <dd className="font-medium text-foreground">{field.value}</dd>
                   </div>
                 ))}
               </dl>

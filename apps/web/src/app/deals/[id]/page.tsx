@@ -3,25 +3,19 @@
 import { use } from "react";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
-import {
-  ArrowLeft,
-  Database,
-  FileText,
-  Mail,
-  Mic,
-  ScrollText,
-} from "lucide-react";
+import { ArrowLeft, Database, MessageSquare } from "lucide-react";
 
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { StageBadge } from "@/components/stage-badge";
-import { StatCard } from "@/components/stat-card";
 import { SyncIndicator } from "@/components/sync-indicator";
+import { DealOverview } from "@/components/deal-overview";
+import { TermSheetMatrix } from "@/components/term-sheet-matrix";
 import {
   ItemTypeBadge,
   StatusBadge,
   SubTypeBadge,
 } from "@/components/item-badges";
-import { getDeal, listItems } from "@/lib/api";
+import { getDeal, listItems, type ItemOut } from "@/lib/api";
 
 export default function DealDetailPage({
   params,
@@ -37,31 +31,12 @@ export default function DealDetailPage({
   const { data: items = [] } = useQuery({
     queryKey: ["items", id],
     queryFn: () => listItems(id),
+    // Keep the overview live while uploads are still processing.
+    refetchInterval: (query) => {
+      const data = query.state.data as ItemOut[] | undefined;
+      return data?.some((item) => item.status === "processing") ? 2000 : false;
+    },
   });
-
-  // Real counts across the four item categories.
-  const stats = [
-    {
-      label: "Emails",
-      value: items.filter((i) => i.item_type === "email").length,
-      icon: Mail,
-    },
-    {
-      label: "Documents",
-      value: items.filter((i) => i.item_type === "document").length,
-      icon: FileText,
-    },
-    {
-      label: "Transcripts",
-      value: items.filter((i) => i.item_type === "transcript").length,
-      icon: Mic,
-    },
-    {
-      label: "Term Sheets",
-      value: items.filter((i) => i.sub_type === "term_sheet").length,
-      icon: ScrollText,
-    },
-  ] as const;
 
   const recentItems = items.slice(0, 5);
 
@@ -102,6 +77,13 @@ export default function DealDetailPage({
             <div className="flex items-center gap-3">
               <SyncIndicator itemCount={deal.item_count} />
               <Link
+                href={`/deals/${id}/ask`}
+                className="inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-2 text-sm font-medium text-foreground hover:bg-secondary"
+              >
+                <MessageSquare className="h-4 w-4" />
+                Ask
+              </Link>
+              <Link
                 href={`/deals/${id}/database`}
                 className="inline-flex items-center gap-1.5 rounded-md bg-brand-purple px-3 py-2 text-sm font-medium text-white hover:bg-brand-purple-dark"
               >
@@ -111,16 +93,10 @@ export default function DealDetailPage({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            {stats.map((stat) => (
-              <StatCard
-                key={stat.label}
-                label={stat.label}
-                value={stat.value}
-                icon={stat.icon}
-              />
-            ))}
-          </div>
+          <div className="animate-rise-in flex flex-col gap-6">
+          <DealOverview items={items} />
+
+          <TermSheetMatrix items={items} />
 
           <Card className="border-border">
             <CardHeader className="flex flex-row items-center justify-between">
@@ -174,6 +150,7 @@ export default function DealDetailPage({
               )}
             </CardContent>
           </Card>
+          </div>
         </>
       ) : null}
     </div>

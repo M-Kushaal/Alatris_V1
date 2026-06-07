@@ -2,8 +2,9 @@
 
 import { useQuery } from "@tanstack/react-query";
 
-import { DealsTable } from "@/components/deals-table";
+import { DealCard } from "@/components/deal-card";
 import { NewDealDialog } from "@/components/new-deal-dialog";
+import { Skeleton } from "@/components/ui/skeleton";
 import { listDeals } from "@/lib/api";
 
 export default function DealsPage() {
@@ -27,8 +28,18 @@ export default function DealsPage() {
       </div>
 
       {isLoading ? (
-        <div className="rounded-xl border border-border bg-card p-12 text-center text-sm text-muted-foreground">
-          Loading deals…
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {Array.from({ length: 6 }).map((_, index) => (
+            <div key={index} className="surface flex flex-col gap-4 p-5">
+              <Skeleton className="h-3 w-20" />
+              <Skeleton className="h-6 w-40" />
+              <Skeleton className="h-7 w-full rounded-md" />
+              <div className="flex items-center justify-between">
+                <Skeleton className="h-5 w-20 rounded-full" />
+                <Skeleton className="h-8 w-10" />
+              </div>
+            </div>
+          ))}
         </div>
       ) : isError ? (
         <div className="rounded-xl border border-status-failed/30 bg-status-failed/5 p-12 text-center text-sm text-status-failed">
@@ -36,8 +47,19 @@ export default function DealsPage() {
             ? `Could not load deals: ${error.message}`
             : "Could not load deals."}
         </div>
+      ) : (data ?? []).length === 0 ? (
+        <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed border-border bg-card p-12 text-center">
+          <p className="text-sm font-medium text-foreground">No deals yet</p>
+          <p className="text-sm text-muted-foreground">
+            Create your first deal to start ingesting documents.
+          </p>
+        </div>
       ) : (
-        <DealsTable deals={data ?? []} />
+        <div className="animate-rise-in grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {(data ?? []).map((deal) => (
+            <DealCard key={deal.id} deal={deal} />
+          ))}
+        </div>
       )}
     </div>
   );

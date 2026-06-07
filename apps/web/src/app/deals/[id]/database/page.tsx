@@ -7,8 +7,9 @@ import { ArrowLeft } from "lucide-react";
 
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { UploadZone } from "@/components/upload-zone";
-import { ItemsTable } from "@/components/items-table";
+import { ItemCard } from "@/components/item-card";
 import { ItemDrawer } from "@/components/item-drawer";
+import { Skeleton } from "@/components/ui/skeleton";
 import { listItems, type ItemOut } from "@/lib/api";
 
 type TabDef = {
@@ -110,20 +111,37 @@ export default function DatabasePage({
             })}
           </TabsList>
 
-          {TABS.map((definition) => (
-            <TabsContent key={definition.key} value={definition.key}>
-              {isLoading ? (
-                <div className="rounded-xl border border-border bg-card p-12 text-center text-sm text-muted-foreground">
-                  Loading items…
-                </div>
-              ) : (
-                <ItemsTable
-                  items={items.filter(definition.filter)}
-                  onSelect={openItem}
-                />
-              )}
-            </TabsContent>
-          ))}
+          {TABS.map((definition) => {
+            const tabItems = items.filter(definition.filter);
+            return (
+              <TabsContent key={definition.key} value={definition.key}>
+                {isLoading ? (
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                    {Array.from({ length: 6 }).map((_, index) => (
+                      <div key={index} className="surface flex flex-col gap-3 p-4">
+                        <div className="flex items-center justify-between">
+                          <Skeleton className="h-9 w-9 rounded-lg" />
+                          <Skeleton className="h-5 w-16 rounded-full" />
+                        </div>
+                        <Skeleton className="h-4 w-32" />
+                        <Skeleton className="h-12 w-full rounded-lg" />
+                      </div>
+                    ))}
+                  </div>
+                ) : tabItems.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-border bg-card p-12 text-center text-sm text-muted-foreground">
+                    No items in this view yet. Upload files to get started.
+                  </div>
+                ) : (
+                  <div className="animate-rise-in grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                    {tabItems.map((item) => (
+                      <ItemCard key={item.id} item={item} onClick={openItem} />
+                    ))}
+                  </div>
+                )}
+              </TabsContent>
+            );
+          })}
         </Tabs>
       )}
 
