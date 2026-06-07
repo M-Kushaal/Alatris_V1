@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from alatris.core.problems import ProblemException
 from alatris.core.storage import ObjectStore, get_object_store
+from alatris.models.chunk import Chunk
 from alatris.models.entity import Entity
 from alatris.models.item import Item
 from alatris.models.links import ItemEntityLink
@@ -217,6 +218,12 @@ async def get_item(session: AsyncSession, item_id: str) -> Item:
             detail=f"No item exists with id {item_id!r}.",
         )
     return item
+
+
+async def list_item_chunks(session: AsyncSession, item_id: uuid.UUID) -> list[Chunk]:
+    """Return an item's chunks ordered by index (for the in-document overview)."""
+    stmt = select(Chunk).where(Chunk.item_id == item_id).order_by(Chunk.chunk_index)
+    return list((await session.execute(stmt)).scalars().all())
 
 
 async def reclassify_item(session: AsyncSession, item_id: str, payload: ItemReclassify) -> Item:

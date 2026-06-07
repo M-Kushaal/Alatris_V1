@@ -12,7 +12,13 @@ from alatris.core.config import get_settings
 from alatris.core.db import get_session
 from alatris.core.problems import ProblemException
 from alatris.core.storage import get_object_store
-from alatris.schemas.item import ItemListOut, ItemOut, ItemReclassify
+from alatris.schemas.item import (
+    ItemContentChunk,
+    ItemContentOut,
+    ItemListOut,
+    ItemOut,
+    ItemReclassify,
+)
 from alatris.services import items as item_service
 
 router = APIRouter(prefix="/v1", tags=["items"])
@@ -154,6 +160,39 @@ async def retry_item(
         process_item.delay(str(item.id), True)
     deal_id = await item_service.get_item_deal_id(session, item.id)
     return item_service.item_to_out(item, deal_id=deal_id)
+
+
+@router.get("/items/{item_id}/content", response_model=ItemContentOut)
+async def get_item_content(
+    item_id: str,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    _principal: Annotated[Principal, Depends(get_current_principal)],
+) -> ItemContentOut:
+    """Processed content for the browsable overview + in-document search.
+
+    Returns the full extracted text and the post-chunking segments (with their
+    heading trail), so the UI can render a clean spreadsheet/document view and
+    search within the single document without round-trips.
+    """
+    item = await item_service.get_item(session, item_id)
+    chunks = await item_service.list_item_chunks(session, item.id)
+    metadata = item.item_metadata or {}
+    return ItemContentOut(
+        id=str(item.id),
+        item_type=item.item_type,  # type: ignore[arg-type]
+        sub_type=item.sub_type,  # type: ignore[arg-type]
+        file_name=metadata.get("file_name"),
+        content_text=item.content_text or "",
+        chunks=[
+            ItemContentChunk(
+                id=str(chunk.id),
+                chunk_index=chunk.chunk_index,
+                section_path=chunk.section_path,
+                text=chunk.chunk_text,
+            )
+            for chunk in chunks
+        ],
+    )
 
 
 @router.get("/items/{item_id}/raw")

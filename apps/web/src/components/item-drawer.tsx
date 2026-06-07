@@ -2,9 +2,9 @@
 
 import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ExternalLink } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { DocumentViewer } from "@/components/document-viewer";
 import {
   Dialog,
   DialogContent,
@@ -26,7 +26,6 @@ import {
   SubTypeBadge,
 } from "@/components/item-badges";
 import {
-  itemRawUrl,
   reclassifyItem,
   retryItem,
   type DataLayer,
@@ -253,24 +252,10 @@ export function ItemDrawer({
             </div>
           ) : null}
 
-          {/* Source viewer */}
+          {/* Processed content overview + in-document search (Ctrl-F replacement). */}
           <div className="flex flex-col gap-1.5">
-            <div className="flex items-center justify-between">
-              <Label>Source</Label>
-              <a
-                href={itemRawUrl(item.id)}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1 text-xs text-brand-purple hover:underline"
-              >
-                Open raw <ExternalLink className="h-3 w-3" />
-              </a>
-            </div>
-            <iframe
-              title="Source file"
-              src={itemRawUrl(item.id)}
-              className="h-64 w-full rounded-lg border border-border bg-white"
-            />
+            <Label>Content</Label>
+            <DocumentViewer itemId={item.id} />
           </div>
 
           <div className="flex justify-end gap-2">

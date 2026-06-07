@@ -44,6 +44,30 @@ class ItemListOut(BaseModel):
     next_cursor: str | None = None
 
 
+class ItemContentChunk(BaseModel):
+    """One chunk of an item's processed text (for the in-document overview)."""
+
+    id: str
+    chunk_index: int
+    section_path: str | None = None
+    text: str
+
+
+class ItemContentOut(BaseModel):
+    """An item's processed content for the browsable overview + in-doc search.
+
+    ``content_text`` is the full extracted text (tab-delimited for spreadsheets);
+    ``chunks`` are the post-chunking segments with their heading trail.
+    """
+
+    id: str
+    item_type: ItemType
+    sub_type: SubType | None = None
+    file_name: str | None = None
+    content_text: str
+    chunks: list[ItemContentChunk]
+
+
 class ItemReclassify(BaseModel):
     """Request body for ``PATCH /v1/items/{id}`` (manual reclassification).
 

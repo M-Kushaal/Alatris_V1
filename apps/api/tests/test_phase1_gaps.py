@@ -110,6 +110,27 @@ async def test_reclassify_to_term_sheet_extracts_fields(client: AsyncClient) -> 
     assert "price" in body["extracted_fields"]
 
 
+async def test_item_content_endpoint(client: AsyncClient) -> None:
+    deal_id = await _deal(client, "Content Co")
+    upload = await client.post(
+        f"/v1/deals/{deal_id}/items",
+        files=[
+            (
+                "files",
+                ("notes.txt", b"Section one.\n\nSection two has more detail.", "text/plain"),
+            )
+        ],
+    )
+    item_id = upload.json()["items"][0]["id"]
+
+    content = await client.get(f"/v1/items/{item_id}/content")
+    assert content.status_code == 200
+    body = content.json()
+    assert "Section two" in body["content_text"]
+    assert len(body["chunks"]) >= 1
+    assert all("text" in chunk for chunk in body["chunks"])
+
+
 async def test_list_status_filter_and_pagination(client: AsyncClient) -> None:
     deal_id = await _deal(client, "Page Co")
     for i in range(3):

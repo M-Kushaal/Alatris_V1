@@ -181,6 +181,26 @@ export async function reclassifyItem(
   });
 }
 
+export interface ItemContentChunk {
+  id: string;
+  chunk_index: number;
+  section_path: string | null;
+  text: string;
+}
+
+export interface ItemContent {
+  id: string;
+  item_type: ItemType;
+  sub_type: SubType | null;
+  file_name: string | null;
+  content_text: string;
+  chunks: ItemContentChunk[];
+}
+
+export async function getItemContent(id: string): Promise<ItemContent> {
+  return request<ItemContent>(`/v1/items/${encodeURIComponent(id)}/content`);
+}
+
 // Multipart upload. Does not use `request` because the browser must set the
 // multipart boundary Content-Type itself.
 export async function uploadItems(
