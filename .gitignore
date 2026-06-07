@@ -24,6 +24,10 @@ qdrant_storage
 postgres_data
 .alatris_storage
 
+# Generated synthetic data (demo set / eval scratch)
+demo_set
+.demo_set_tmp
+
 # OS cruft
 .DS_Store
 

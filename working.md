@@ -14,8 +14,8 @@ plain language with cited answers. Monorepo: `apps/api` (FastAPI + Celery),
 |---|---|---|
 | 0 | Foundation | ✅ done (committed + pushed) |
 | — | Schema alignment to LLD (migration 0002) | ✅ done (committed + pushed) |
-| 1 | Ingestion core | ✅ done + **hardened to spec (Tier-A)**: real parsers (pypdf/python-docx/openpyxl/bs4/extract-msg), magic-byte detect, eml attachments→child items, classification confidence/uncertain, rich term-sheet `{value,source_quote,confidence,flagged}`, pipeline_stage, upload caps, status filter + cursor pagination, retry endpoint |
-| 2 | Query & retrieval | ✅ done + **hardened to spec (Tier-A)**: structured + keyword retrieval legs, context token budget + failed-item gap, citation validation (uncited/invalid on `done`), `query_log` (migration 0003), `GET /v1/chunks/{id}` |
+| 1 | Ingestion core | ✅ done + **hardened to spec (Tier-A)**: real parsers (pypdf/python-docx/openpyxl/bs4/extract-msg), magic-byte detect, eml attachments→child items, classification confidence/uncertain, rich term-sheet `{value,source_quote,confidence,flagged}`, pipeline_stage, upload caps, status filter + cursor pagination, retry endpoint, **per-file upload progress**, **post-upload confirm dialog**, **golden set + demo-set generator + classification eval + consistency check** |
+| 2 | Query & retrieval | ✅ done + **hardened to spec (Tier-A)**: structured + keyword retrieval legs, context token budget + failed-item gap, citation validation (uncited/invalid on `done`), `query_log` (migration 0003), `GET /v1/chunks/{id}`, **answer eval harness + `questions.yaml`** |
 | — | Structured extraction + dashboard + premium UI haul | ✅ done |
 | 3 | Intelligence layer (entities, resolution, graph, review queue) | ⛔ next |
 | 4 | Auto-ingest & scoping (MS Graph + Gmail/Drive OAuth, BCC) | ⛔ later (needs external creds) |
@@ -25,6 +25,14 @@ plain language with cited answers. Monorepo: `apps/api` (FastAPI + Celery),
 Classification, embeddings, rerank, and answer generation are **deterministic
 stand-ins** behind the gateway seam. Making the intelligence real = wiring a real
 LLM into the gateway's `paid` mode (needs an API key). Everything else is real.
+
+**Exit-Gate status.** Every *buildable-without-a-key* gap is now closed (golden
+set, demo-set generator, eval harnesses, consistency check, per-file progress,
+confirm dialog). The gates are not yet *signed off* because the remaining
+criteria are model-dependent and need a real key: classification ≥90% and answers
+≥90% on a real run, latency p50/p95 targets, and real vision for scanned PDFs.
+The eval scripts are written to produce exactly those numbers the moment
+`GATEWAY_MODE=paid` is wired — see §6.
 
 ## 3. Git / commit state ⚠️
 - Branch: **`phase-1-ingestion-core`** (tracks `origin`, GitHub `Dawar13/Alatris_V1`).
@@ -74,7 +82,9 @@ npm run dev   # http://localhost:3000  (NEXT_PUBLIC_API_URL defaults to :8000)
   for a Docker host: `cp .env.example .env && docker compose up --build`.
 
 ## 5. Verification (all green as of last run)
-- API: `uv run ruff check . && uv run ruff format --check . && uv run mypy alatris && uv run pytest -q` → **38 passed**.
+- API: `uv run ruff check . && uv run ruff format --check . && uv run mypy alatris && uv run pytest -q` → **65 passed**.
+- Golden set: `uv run pytest tests/golden -q` (14 deterministic parse/chunk/classify assertions vs stored expectations).
+- Evals (Exit-Gate scaffolding, runnable now): `uv run python scripts/eval_classification.py` (100% on the golden set, deterministic); `scripts/eval_answers.py --api …` (drives the live SSE endpoint, prints pass table + latency p50/p95); `scripts/check_consistency.py` (vector vs chunk count); `scripts/make_demo_set.py` (30-file batch).
 - Offline migration render: `uv run alembic upgrade head --sql`.
 - Web: `npm run lint && npm run build` (routes: `/deals`, `/deals/[id]`, `/ask`, `/database`).
 

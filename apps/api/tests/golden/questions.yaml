@@ -1,0 +1,97 @@
+# Golden question set for the Phase 2 answer eval (scripts/eval_answers.py).
+# Expected sources reference golden-corpus file names; the harness maps them to
+# the item ids created on upload. `kind` selects the extra checks applied.
+#
+# Covers all four intents plus the required conflict and unanswerable cases.
+
+- id: price_apex
+  intent: lookup
+  question: "What price did Apex Capital offer?"
+  expected_sources: [term_sheet_apex.pdf]
+  kind: normal
+
+- id: price_zenith
+  intent: lookup
+  question: "What price did Zenith Group offer?"
+  expected_sources: [term_sheet_zenith.pdf]
+  kind: normal
+
+- id: price_each_buyer
+  intent: comparison
+  question: "What price did each buyer offer?"
+  expected_sources: [term_sheet_apex.pdf, term_sheet_zenith.pdf]
+  kind: normal
+
+- id: compare_earnout
+  intent: comparison
+  question: "Compare the earnout terms across the term sheets."
+  expected_sources: [term_sheet_apex.pdf, term_sheet_zenith.pdf]
+  kind: normal
+
+- id: compare_escrow
+  intent: comparison
+  question: "Compare the escrow percentage and duration across buyers."
+  expected_sources: [term_sheet_apex.pdf, term_sheet_zenith.pdf]
+  kind: normal
+
+- id: compare_structure
+  intent: comparison
+  question: "Is each offer a share purchase or an asset purchase?"
+  expected_sources: [term_sheet_apex.pdf, term_sheet_zenith.pdf]
+  kind: normal
+
+- id: exclusivity_apex
+  intent: lookup
+  question: "How many days of exclusivity does Apex Capital request?"
+  expected_sources: [term_sheet_apex.pdf]
+  kind: normal
+
+- id: governing_law
+  intent: lookup
+  question: "Which governing law applies to the term sheets?"
+  expected_sources: [term_sheet_apex.pdf, term_sheet_zenith.pdf]
+  kind: normal
+
+- id: revenue_lookup
+  intent: lookup
+  question: "What was the company's most recent annual revenue?"
+  expected_sources: [cim_falcon.docx, mgmt_call.vtt]
+  kind: normal
+
+- id: timeline_emails
+  intent: timeline
+  question: "Walk me through the sequence of emails on Project Falcon."
+  expected_sources: [email_intro.eml, email_with_note.eml, email_followup.eml]
+  kind: normal
+
+- id: timeline_indication
+  intent: timeline
+  question: "When did the buyer raise their indication to $120m?"
+  expected_sources: [email_followup.eml]
+  kind: normal
+
+- id: synthesis_call
+  intent: synthesis
+  question: "Summarize the management call."
+  expected_sources: [mgmt_call.vtt]
+  kind: normal
+
+- id: synthesis_recurring
+  intent: synthesis
+  question: "What did management say about recurring revenue?"
+  expected_sources: [mgmt_call.vtt]
+  kind: normal
+
+- id: conflict_value
+  intent: comparison
+  question: "What is Falcon worth?"
+  expected_sources: [term_sheet_apex.pdf, research_valuation.docx]
+  kind: conflict
+  primary_value: "$120"
+  conflict_terms: ["conflict", "primary", "secondary", "research"]
+
+- id: unanswerable_ceo
+  intent: lookup
+  question: "What is the CEO's home address?"
+  expected_sources: []
+  kind: unanswerable
