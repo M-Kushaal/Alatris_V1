@@ -28,12 +28,14 @@ import {
 import {
   itemRawUrl,
   reclassifyItem,
+  retryItem,
   type DataLayer,
   type ItemOut,
   type ItemType,
   type SubType,
 } from "@/lib/api";
 import { TERM_SHEET_FIELDS, fieldValue } from "@/lib/term-sheet";
+import { cn } from "@/lib/utils";
 
 const ITEM_TYPES: ItemType[] = ["email", "document", "transcript"];
 const SUB_TYPES: SubType[] = [
@@ -85,14 +87,29 @@ export function ItemDrawer({
     },
   });
 
+  const retry = useMutation({
+    mutationFn: () => retryItem(item!.id),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["items", dealId] });
+      void queryClient.invalidateQueries({ queryKey: ["deal", dealId] });
+      onOpenChange(false);
+    },
+  });
+
   if (!item) {
     return null;
   }
 
-  const fields = TERM_SHEET_FIELDS.map((field) => ({
-    label: field.label,
-    value: fieldValue(item.extracted_fields, field.key),
-  })).filter((field) => field.value !== null);
+  const termsheet = item.termsheet ?? {};
+  const fields = TERM_SHEET_FIELDS.map((field) => {
+    const rich = termsheet[field.key];
+    return {
+      label: field.label,
+      value: rich?.value ?? fieldValue(item.extracted_fields, field.key),
+      flagged: Boolean(rich?.flagged),
+      sourceQuote: rich?.source_quote ?? null,
+    };
+  }).filter((field) => field.value !== null);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -115,6 +132,34 @@ export function ItemDrawer({
         </DialogHeader>
 
         <div className="flex flex-col gap-4">
+          {item.status === "failed" ? (
+            <div className="rounded-lg border border-status-failed/30 bg-status-failed/5 p-3">
+              <p className="text-sm font-medium text-status-failed">
+                Processing failed
+              </p>
+              <p className="text-sm text-muted-foreground">
+                {item.failure?.reason ?? "Unknown error"}
+                {item.failure?.stage ? ` (stage: ${item.failure.stage})` : ""}
+              </p>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="mt-2"
+                onClick={() => retry.mutate()}
+                disabled={retry.isPending}
+              >
+                {retry.isPending ? "Retrying…" : "Retry"}
+              </Button>
+            </div>
+          ) : null}
+
+          {item.classification_uncertain ? (
+            <div className="rounded-lg border border-brand-orange/30 bg-brand-orange/5 p-3 text-sm text-brand-orange">
+              Auto-classification was uncertain — please confirm the type below.
+            </div>
+          ) : null}
+
           {/* Reclassification */}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div className="flex flex-col gap-1.5">
@@ -183,10 +228,28 @@ export function ItemDrawer({
                 {fields.map((field) => (
                   <div key={field.label} className="contents">
                     <dt className="text-muted-foreground">{field.label}</dt>
-                    <dd className="font-medium text-foreground">{field.value}</dd>
+                    <dd
+                      className={cn(
+                        "font-medium",
+                        field.flagged ? "text-brand-orange" : "text-foreground"
+                      )}
+                      title={
+                        field.flagged
+                          ? `Low confidence — verify against source${
+                              field.sourceQuote ? `: "${field.sourceQuote}"` : ""
+                            }`
+                          : undefined
+                      }
+                    >
+                      {field.value}
+                      {field.flagged ? " ⚑" : ""}
+                    </dd>
                   </div>
                 ))}
               </dl>
+              <p className="mt-2 text-[0.7rem] text-muted-foreground">
+                ⚑ Low-confidence fields — verify against the source.
+              </p>
             </div>
           ) : null}
 

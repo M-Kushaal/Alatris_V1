@@ -14,9 +14,9 @@ plain language with cited answers. Monorepo: `apps/api` (FastAPI + Celery),
 |---|---|---|
 | 0 | Foundation | ✅ done (committed + pushed) |
 | — | Schema alignment to LLD (migration 0002) | ✅ done (committed + pushed) |
-| 1 | Ingestion core (upload→classify→chunk→embed→browse) | ✅ done **(committed + pushed)** |
-| 2 | Query & retrieval (hybrid + cited SSE answers) | ✅ built, **NOT committed yet** |
-| — | Structured term-sheet extraction + dashboard UI haul | ✅ built, **NOT committed yet** |
+| 1 | Ingestion core | ✅ done + **hardened to spec (Tier-A)**: real parsers (pypdf/python-docx/openpyxl/bs4/extract-msg), magic-byte detect, eml attachments→child items, classification confidence/uncertain, rich term-sheet `{value,source_quote,confidence,flagged}`, pipeline_stage, upload caps, status filter + cursor pagination, retry endpoint |
+| 2 | Query & retrieval | ✅ done + **hardened to spec (Tier-A)**: structured + keyword retrieval legs, context token budget + failed-item gap, citation validation (uncited/invalid on `done`), `query_log` (migration 0003), `GET /v1/chunks/{id}` |
+| — | Structured extraction + dashboard + premium UI haul | ✅ done |
 | 3 | Intelligence layer (entities, resolution, graph, review queue) | ⛔ next |
 | 4 | Auto-ingest & scoping (MS Graph + Gmail/Drive OAuth, BCC) | ⛔ later (needs external creds) |
 | 5 | Dashboards & polish | 🟡 partially delivered early via the UI haul |

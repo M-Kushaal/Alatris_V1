@@ -119,9 +119,20 @@ export interface ItemOut {
   status: ItemStatus;
   chunk_count: number;
   extracted_fields: Record<string, unknown>;
+  termsheet: Record<string, TermSheetField>;
+  classification_uncertain: boolean;
+  pipeline_stage: string | null;
+  failure: { stage: string; reason: string } | null;
   created_at: string;
   updated_at: string;
   item_ts: string | null;
+}
+
+export interface TermSheetField {
+  value: string;
+  source_quote: string | null;
+  confidence: number;
+  flagged: boolean;
 }
 
 export interface ItemList {
@@ -224,11 +235,43 @@ export interface QueryBody {
   data_layer?: DataLayer;
 }
 
+export interface QueryDone {
+  retrieval_ms: number;
+  first_token_ms: number;
+  latency_ms: number;
+  sources: number;
+  uncited_claims: number;
+  invalid_citations: number;
+}
+
 export interface QueryStreamHandlers {
   onIntent?: (intent: QueryIntent) => void;
   onToken: (text: string) => void;
   onCitation: (citation: Citation) => void;
-  onDone?: () => void;
+  onDone?: (info: QueryDone) => void;
+}
+
+export interface ChunkDetail {
+  id: string;
+  item_id: string;
+  item_title: string | null;
+  item_ts: string | null;
+  data_layer: DataLayer;
+  section_path: string | null;
+  text: string;
+  file_url: string;
+  prev_chunk_id: string | null;
+  next_chunk_id: string | null;
+}
+
+export async function getChunk(id: string): Promise<ChunkDetail> {
+  return request<ChunkDetail>(`/v1/chunks/${encodeURIComponent(id)}`);
+}
+
+export async function retryItem(id: string): Promise<ItemOut> {
+  return request<ItemOut>(`/v1/items/${encodeURIComponent(id)}/retry`, {
+    method: "POST",
+  });
 }
 
 // POST a question and consume the SSE stream. EventSource is GET-only, so we
@@ -289,7 +332,7 @@ export async function streamQuery(
         handlers.onCitation(event as unknown as Citation);
         break;
       case "done":
-        handlers.onDone?.();
+        handlers.onDone?.(event as unknown as QueryDone);
         break;
     }
   };
