@@ -22,6 +22,10 @@ declare module "@tanstack/react-table" {
   interface ColumnMeta<TData extends RowData, TValue> {
     width?: string;
   }
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  interface TableMeta<TData extends RowData> {
+    onEntityClick?: (entityId: string) => void;
+  }
 }
 
 const ROW_HEIGHT = 48;
@@ -36,10 +40,12 @@ export function DatabaseTable({
   data,
   columns,
   onRowClick,
+  onEntityClick,
 }: {
   data: ItemOut[];
   columns: ColumnDef<ItemOut, unknown>[];
   onRowClick: (item: ItemOut) => void;
+  onEntityClick?: (entityId: string) => void;
 }) {
   const [sorting, setSorting] = useState<SortingState>([]);
   const parentRef = useRef<HTMLDivElement>(null);
@@ -51,6 +57,7 @@ export function DatabaseTable({
     onSortingChange: setSorting,
     getCoreRowModel: getCoreRowModel(),
     getSortedRowModel: getSortedRowModel(),
+    meta: { onEntityClick },
   });
 
   const rows = table.getRowModel().rows;

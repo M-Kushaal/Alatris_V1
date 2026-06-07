@@ -109,8 +109,12 @@ async def list_deal_items(
         limit=limit,
         cursor=cursor,
     )
+    parties = await item_service.parties_for_items(session, [item.id for item in items])
     return ItemListOut(
-        items=[item_service.item_to_out(item, deal_id=deal_id) for item in items],
+        items=[
+            item_service.item_to_out(item, deal_id=deal_id, parties=parties.get(item.id))
+            for item in items
+        ],
         next_cursor=next_cursor,
     )
 
@@ -124,7 +128,8 @@ async def get_item(
     """Item detail with classification, extracted fields, and chunk count."""
     item = await item_service.get_item(session, item_id)
     deal_id = await item_service.get_item_deal_id(session, item.id)
-    return item_service.item_to_out(item, deal_id=deal_id)
+    parties = await item_service.parties_for_items(session, [item.id])
+    return item_service.item_to_out(item, deal_id=deal_id, parties=parties.get(item.id))
 
 
 @router.patch("/items/{item_id}", response_model=ItemOut)

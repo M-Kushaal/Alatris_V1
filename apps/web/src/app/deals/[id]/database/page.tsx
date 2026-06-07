@@ -10,6 +10,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { UploadZone } from "@/components/upload-zone";
 import { DatabaseTable } from "@/components/database-table";
 import { ItemDrawer } from "@/components/item-drawer";
+import { EntityChip, EntityDrawer } from "@/components/entity-drawer";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   ItemTypeBadge,
@@ -111,6 +112,35 @@ const GENERAL_COLUMNS: ColumnDef<ItemOut, unknown>[] = [
     meta: { width: "120px" },
   },
   {
+    id: "parties",
+    header: "Parties",
+    enableSorting: false,
+    cell: ({ row, table }) => {
+      const parties = row.original.parties ?? [];
+      if (parties.length === 0) {
+        return <span className="text-muted-foreground">—</span>;
+      }
+      return (
+        <div className="flex flex-wrap gap-1">
+          {parties.slice(0, 3).map((party) => (
+            <EntityChip
+              key={party.id}
+              name={party.name}
+              entityType={party.entity_type}
+              onClick={() => table.options.meta?.onEntityClick?.(party.id)}
+            />
+          ))}
+          {parties.length > 3 ? (
+            <span className="text-xs text-muted-foreground">
+              +{parties.length - 3}
+            </span>
+          ) : null}
+        </div>
+      );
+    },
+    meta: { width: "minmax(0,1.6fr)" },
+  },
+  {
     id: "date",
     accessorFn: (row) => row.item_ts ?? "",
     header: "Date",
@@ -209,6 +239,7 @@ export default function DatabasePage({
   const [tab, setTab] = useState<string>("all");
   const [selected, setSelected] = useState<ItemOut | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [entityId, setEntityId] = useState<string | null>(null);
 
   const {
     data: items = [],
@@ -295,6 +326,7 @@ export default function DatabasePage({
                 data={tabItems}
                 columns={columns}
                 onRowClick={openItem}
+                onEntityClick={setEntityId}
               />
             )}
           </TabsContent>
@@ -307,6 +339,12 @@ export default function DatabasePage({
         dealId={id}
         open={drawerOpen}
         onOpenChange={setDrawerOpen}
+      />
+
+      <EntityDrawer
+        entityId={entityId}
+        open={entityId !== null}
+        onOpenChange={(next) => !next && setEntityId(null)}
       />
     </div>
   );

@@ -13,6 +13,15 @@ DataLayer = Literal["primary", "secondary"]
 ItemStatus = Literal["processing", "ready", "failed"]
 
 
+class ItemParty(BaseModel):
+    """A resolved entity linked to an item (party chip in the database view)."""
+
+    id: str
+    name: str
+    entity_type: str
+    link_type: str
+
+
 class ItemOut(BaseModel):
     """Response body representing an ingested item."""
 
@@ -32,6 +41,7 @@ class ItemOut(BaseModel):
     classification_uncertain: bool = False
     pipeline_stage: str | None = None
     failure: dict[str, Any] | None = None
+    parties: list[ItemParty] = []
     created_at: datetime
     updated_at: datetime
     item_ts: datetime | None = None

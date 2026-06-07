@@ -123,9 +123,17 @@ export interface ItemOut {
   classification_uncertain: boolean;
   pipeline_stage: string | null;
   failure: { stage: string; reason: string } | null;
+  parties: ItemParty[];
   created_at: string;
   updated_at: string;
   item_ts: string | null;
+}
+
+export interface ItemParty {
+  id: string;
+  name: string;
+  entity_type: string;
+  link_type: string;
 }
 
 export interface TermSheetField {
@@ -288,6 +296,76 @@ export function uploadItemWithProgress(
 // URL to stream an item's raw bytes (source viewer / download).
 export function itemRawUrl(id: string): string {
   return `${API_URL}/v1/items/${encodeURIComponent(id)}/raw`;
+}
+
+// --- Intelligence (Phase 3) ------------------------------------------------
+
+export interface EntitySummary {
+  id: string;
+  name: string;
+  entity_type: string;
+  status: string;
+}
+
+export interface EntityProfile extends EntitySummary {
+  metadata: Record<string, unknown>;
+  aliases: string[];
+}
+
+export interface ReviewLink {
+  link_id: string;
+  item_id: string;
+  item_title: string | null;
+  item_snippet: string;
+  link_type: string;
+  confidence: number;
+  quote_context: string | null;
+  entity: EntitySummary;
+}
+
+export interface MergeSuggestion {
+  id: string;
+  score: number;
+  status: string;
+  evidence: Record<string, unknown>;
+  entity_a: EntitySummary;
+  entity_b: EntitySummary;
+}
+
+export async function getReviewQueue(dealId?: string): Promise<ReviewLink[]> {
+  const query = dealId ? `?deal_id=${encodeURIComponent(dealId)}` : "";
+  const data = await request<{ links: ReviewLink[] }>(`/v1/review-queue${query}`);
+  return data.links;
+}
+
+export async function confirmLink(linkId: string): Promise<void> {
+  await request(`/v1/links/${encodeURIComponent(linkId)}/confirm`, { method: "POST" });
+}
+
+export async function rejectLink(linkId: string): Promise<void> {
+  await request(`/v1/links/${encodeURIComponent(linkId)}/reject`, { method: "POST" });
+}
+
+export async function getMergeSuggestions(): Promise<MergeSuggestion[]> {
+  const data = await request<{ suggestions: MergeSuggestion[] }>("/v1/merge-suggestions");
+  return data.suggestions;
+}
+
+export async function acceptMerge(id: string): Promise<void> {
+  await request(`/v1/merge-suggestions/${encodeURIComponent(id)}/accept`, { method: "POST" });
+}
+
+export async function rejectMerge(id: string): Promise<void> {
+  await request(`/v1/merge-suggestions/${encodeURIComponent(id)}/reject`, { method: "POST" });
+}
+
+export async function getEntity(id: string): Promise<EntityProfile> {
+  return request<EntityProfile>(`/v1/entities/${encodeURIComponent(id)}`);
+}
+
+export async function getEntityItems(id: string): Promise<ItemOut[]> {
+  const data = await request<ItemList>(`/v1/entities/${encodeURIComponent(id)}/items`);
+  return data.items;
 }
 
 // --- Query (SSE) -----------------------------------------------------------

@@ -142,6 +142,19 @@ def _header_refs(email_meta: dict[str, str], start: int) -> list[Reference]:
     return refs
 
 
+# Leading words that precede a name but aren't part of it ("Buyer Apex Capital").
+_LEADING_NOISE = frozenset(
+    {"Buyer", "Purchaser", "Acquirer", "Seller", "Mr", "Mrs", "Ms", "Dr", "The"}
+)
+
+
+def _clean_name(name: str) -> str:
+    tokens = name.split()
+    while len(tokens) > 1 and tokens[0] in _LEADING_NOISE:
+        tokens = tokens[1:]
+    return " ".join(tokens)
+
+
 def _is_company(name: str) -> bool:
     padded = f" {name} "
     return any(name.endswith(suffix) or f" {suffix} " in padded for suffix in _COMPANY_SUFFIXES)
@@ -160,6 +173,7 @@ def _body_refs(text: str, start: int) -> list[Reference]:
 
     def add(name: str, entity_type: str, span: int, attributes: dict[str, str]) -> None:
         nonlocal index
+        name = _clean_name(name)
         key = name.lower()
         if key in seen or len(name) < 2:
             return

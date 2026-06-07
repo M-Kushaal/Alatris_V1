@@ -21,7 +21,7 @@ from alatris.models.item import Item
 from alatris.models.links import ItemEntityLink
 from alatris.pipeline.detect import detect
 from alatris.pipeline.structured import extract_term_sheet
-from alatris.schemas.item import ItemOut, ItemReclassify
+from alatris.schemas.item import ItemOut, ItemParty, ItemReclassify
 
 DEAL_LINK_TYPE = "belongs_to_deal"
 MAX_UPLOAD_FILES = 50
@@ -48,7 +48,11 @@ def _parse_uuid(value: str, *, what: str) -> uuid.UUID:
         ) from None
 
 
-def item_to_out(item: Item, deal_id: str | None = None) -> ItemOut:
+def item_to_out(
+    item: Item,
+    deal_id: str | None = None,
+    parties: list[ItemParty] | None = None,
+) -> ItemOut:
     """Map an :class:`Item` row to an :class:`ItemOut`."""
     metadata = item.item_metadata or {}
     return ItemOut(
@@ -67,6 +71,7 @@ def item_to_out(item: Item, deal_id: str | None = None) -> ItemOut:
         classification_uncertain=bool(metadata.get("classification_uncertain", False)),
         pipeline_stage=metadata.get("pipeline_stage"),
         failure=metadata.get("failure"),
+        parties=parties or [],
         created_at=item.created_at,
         updated_at=item.updated_at,
         item_ts=item.item_ts,
@@ -84,6 +89,35 @@ async def _require_deal(session: AsyncSession, deal_id: str) -> Entity:
             detail=f"No deal exists with id {deal_id!r}.",
         )
     return deal
+
+
+async def parties_for_items(
+    session: AsyncSession, item_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, list[ItemParty]]:
+    """Resolved entity parties (person/company, non-rejected) per item, in one query."""
+    if not item_ids:
+        return {}
+    stmt = (
+        select(
+            ItemEntityLink.item_id,
+            Entity.id,
+            Entity.name,
+            Entity.entity_type,
+            ItemEntityLink.link_type,
+        )
+        .join(Entity, Entity.id == ItemEntityLink.entity_id)
+        .where(
+            ItemEntityLink.item_id.in_(item_ids),
+            ItemEntityLink.review_status != "rejected",
+            Entity.entity_type.in_(("person", "company")),
+        )
+    )
+    result: dict[uuid.UUID, list[ItemParty]] = {}
+    for item_id, entity_id, name, entity_type, link_type in (await session.execute(stmt)).all():
+        result.setdefault(item_id, []).append(
+            ItemParty(id=str(entity_id), name=name, entity_type=entity_type, link_type=link_type)
+        )
+    return result
 
 
 async def get_item_deal_id(session: AsyncSession, item_id: uuid.UUID) -> str | None:
