@@ -28,6 +28,13 @@ from sqlalchemy.types import JSON
 # Cross-dialect JSON type: JSONB on Postgres, JSON elsewhere (e.g. SQLite).
 JSONType = JSON().with_variant(JSONB(), "postgresql")
 
+# Single-workspace default for v1. The schema carries ``workspace_id`` on every
+# table for future multi-tenancy (LLD §1), but v1 runs exactly one workspace, so
+# every row is stamped with this fixed id as a Python-side column default. When
+# real multi-tenancy lands, this default is removed and the value comes from the
+# authenticated principal instead.
+DEFAULT_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
+
 
 class Base(DeclarativeBase):
     """Declarative base for all ORM models."""
@@ -45,7 +52,9 @@ class TimestampMixin:
         primary_key=True,
         default=uuid.uuid4,
     )
-    workspace_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), nullable=True)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(), nullable=False, default=DEFAULT_WORKSPACE_ID
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),

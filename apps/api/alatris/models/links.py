@@ -30,5 +30,5 @@ class ItemEntityLink(TimestampMixin, Base):
     )
     # Intended values: sent_by | sent_to | mentions | belongs_to_deal | research_for | ...
     link_type: Mapped[str] = mapped_column(String, nullable=False, index=True)
-    confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    confidence: Mapped[float] = mapped_column(Float, nullable=False)
     review_status: Mapped[str] = mapped_column(String, nullable=False, default="auto")
