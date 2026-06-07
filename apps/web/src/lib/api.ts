@@ -211,6 +211,60 @@ export async function uploadItems(
   return ((await res.json()) as ItemList).items;
 }
 
+// Upload a single file with byte-level progress via XHR (fetch can't report
+// upload progress). One request per file enables per-file progress and per-file
+// error handling; the endpoint accepts 1..N files either way.
+export function uploadItemWithProgress(
+  dealId: string,
+  file: File,
+  onProgress: (fraction: number) => void,
+  signal?: AbortSignal
+): Promise<ItemOut[]> {
+  return new Promise((resolve, reject) => {
+    const form = new FormData();
+    form.append("files", file);
+
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `${API_URL}/v1/deals/${encodeURIComponent(dealId)}/items`);
+
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable) {
+        onProgress(event.loaded / event.total);
+      }
+    };
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          onProgress(1);
+          resolve((JSON.parse(xhr.responseText) as ItemList).items);
+        } catch {
+          reject(new ApiError("Malformed upload response", xhr.status));
+        }
+        return;
+      }
+      let problem: ProblemDetail | undefined;
+      try {
+        problem = JSON.parse(xhr.responseText) as ProblemDetail;
+      } catch {
+        problem = undefined;
+      }
+      reject(
+        new ApiError(
+          problem?.title ?? `Upload failed with status ${xhr.status}`,
+          xhr.status,
+          problem
+        )
+      );
+    };
+    xhr.onerror = () => reject(new ApiError("Network error during upload", 0));
+    xhr.onabort = () => reject(new ApiError("Upload cancelled", 0));
+    if (signal) {
+      signal.addEventListener("abort", () => xhr.abort());
+    }
+    xhr.send(form);
+  });
+}
+
 // URL to stream an item's raw bytes (source viewer / download).
 export function itemRawUrl(id: string): string {
   return `${API_URL}/v1/items/${encodeURIComponent(id)}/raw`;
