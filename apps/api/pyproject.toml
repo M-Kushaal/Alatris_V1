@@ -69,6 +69,7 @@ module = [
     "bs4.*",
     "extract_msg.*",
     "fpdf.*",
+    "neo4j.*",
 ]
 ignore_missing_imports = true
 

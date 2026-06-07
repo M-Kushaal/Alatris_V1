@@ -53,6 +53,10 @@ class VectorStore(Protocol):
         """Delete all points whose payload ``item_id`` matches; return count removed."""
         ...
 
+    def delete_ids(self, ids: list[str]) -> int:
+        """Delete points by id; return the number removed."""
+        ...
+
     def search(
         self,
         query: list[float],
@@ -87,6 +91,14 @@ class InMemoryVectorStore:
         for pid in to_remove:
             del self._points[pid]
         return len(to_remove)
+
+    def delete_ids(self, ids: list[str]) -> int:
+        removed = 0
+        for pid in ids:
+            if pid in self._points:
+                del self._points[pid]
+                removed += 1
+        return removed
 
     def search(
         self,
@@ -159,6 +171,15 @@ class QdrantVectorStore:
         )
         return 0  # Qdrant delete-by-filter does not return a count.
 
+    def delete_ids(self, ids: list[str]) -> int:
+        if not ids:
+            return 0
+        self._client.delete(
+            collection_name=self._collection,
+            points_selector=self._qmodels.PointIdsList(points=list(ids)),
+        )
+        return len(ids)
+
     def search(
         self,
         query: list[float],
@@ -225,3 +246,33 @@ def reset_vector_store() -> None:
     """Drop the cached store (used by tests to pick up overridden settings)."""
     global _store
     _store = None
+
+
+_ref_store: VectorStore | None = None
+
+
+def get_ref_vector_store() -> VectorStore:
+    """Return the process-wide store for the ``refs`` collection (Phase 3).
+
+    Holds unresolved entity-reference vectors that the backward scan searches; it
+    is separate from the chunk collection so the two never mix.
+    """
+    global _ref_store
+    if _ref_store is None:
+        settings = get_settings()
+        if settings.vector_backend == "memory":
+            _ref_store = InMemoryVectorStore()
+        else:
+            _ref_store = QdrantVectorStore(
+                url=settings.qdrant_url,
+                collection=settings.refs_collection,
+                dim=settings.embedding_dim,
+                api_key=settings.qdrant_api_key,
+            )
+    return _ref_store
+
+
+def reset_ref_vector_store() -> None:
+    """Drop the cached refs store (tests)."""
+    global _ref_store
+    _ref_store = None

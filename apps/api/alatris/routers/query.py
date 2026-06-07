@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from alatris.core.auth import Principal, get_current_principal, require_deal_access
 from alatris.core.db import get_session
 from alatris.core.problems import ProblemException
+from alatris.intelligence.entity_context import build_facts_block, resolve_question_entities
 from alatris.models.chunk import Chunk
 from alatris.models.item import Item
 from alatris.models.links import ItemEntityLink
@@ -106,9 +107,12 @@ async def query_deal(
         reranked = rerank(payload.question, chunks)
         failed = await _failed_item_count(session, uuid.UUID(deal_id))
         assembly = assemble_context(reranked, failed_items=failed)
+        # Entity-aware facts: resolve mentioned entities and attach a 1-hop block.
+        mentioned = await resolve_question_entities(session, payload.question)
+        facts = await build_facts_block(session, mentioned, uuid.UUID(deal_id))
         retrieval_ms = int((time.perf_counter() - started) * 1000)
 
-        text, cited = compose_answer(payload.question, assembly, intent)
+        text, cited = compose_answer(payload.question, assembly, intent, facts=facts)
         metrics = validate_answer(text, {b.chunk_id for b in assembly.blocks})
         latency_ms = int((time.perf_counter() - started) * 1000)
 

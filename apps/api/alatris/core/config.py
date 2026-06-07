@@ -93,6 +93,8 @@ class Settings(BaseSettings):
     )
     embedding_dim: int = Field(default=8, validation_alias="EMBEDDING_DIM")
     qdrant_collection: str = Field(default="chunks", validation_alias="QDRANT_COLLECTION")
+    # Second collection holding unresolved entity references (Phase 3 backward scan).
+    refs_collection: str = Field(default="refs", validation_alias="REFS_COLLECTION")
 
     # Security.
     jwt_secret: str = Field(default="change-me", validation_alias="JWT_SECRET")

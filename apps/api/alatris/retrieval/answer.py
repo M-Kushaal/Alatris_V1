@@ -38,21 +38,31 @@ def _snippet(text: str) -> str:
 
 
 def compose_answer(
-    question: str, assembly: ContextAssembly, intent: Intent
+    question: str, assembly: ContextAssembly, intent: Intent, *, facts: str | None = None
 ) -> tuple[str, list[ContextBlock]]:
-    """Build the grounded answer text and the list of blocks it cites."""
+    """Build the grounded answer text and the list of blocks it cites.
+
+    ``facts`` is an optional entity 1-hop facts block (Phase 3): it is rendered as
+    a plain context line (not a cited claim) so it never counts as an uncited
+    factual claim during validation.
+    """
     if not assembly.blocks:
-        return (
+        empty = (
             "I couldn't find anything in this deal's indexed content to answer that. "
-            "Try uploading the relevant documents, or rephrasing the question.",
-            [],
+            "Try uploading the relevant documents, or rephrasing the question."
         )
+        if facts:
+            empty = f"Known facts: {facts}\n{empty}"
+        return empty, []
 
     # Primary sources first, then by original (reranked) order.
     ordered = sorted(assembly.blocks, key=lambda b: 0 if b.data_layer == "primary" else 1)
     cited = ordered[:_MAX_CITED]
 
-    lines = [_LEAD_BY_INTENT[intent]]
+    lines = []
+    if facts:
+        lines.append(f"Known facts: {facts}")
+    lines.append(_LEAD_BY_INTENT[intent])
     for block in cited:
         tag = "primary" if block.data_layer == "primary" else "secondary"
         lines.append(f"- {_snippet(block.text)} [chunk:{block.chunk_id}] ({tag}: {block.label})")

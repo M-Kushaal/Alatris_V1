@@ -125,10 +125,12 @@ def anyio_backend() -> str:
 def _reset_stores() -> Iterator[None]:
     """Reset the cached object/vector stores so each test starts clean."""
     from alatris.core.storage import reset_object_store
-    from alatris.core.vectors import reset_vector_store
+    from alatris.core.vectors import reset_ref_vector_store, reset_vector_store
 
     reset_object_store()
     reset_vector_store()
+    reset_ref_vector_store()
     yield
     reset_object_store()
     reset_vector_store()
+    reset_ref_vector_store()

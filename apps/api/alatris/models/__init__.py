@@ -12,6 +12,7 @@ from alatris.models.chunk import Chunk
 from alatris.models.entity import Entity
 from alatris.models.item import Item
 from alatris.models.links import ItemEntityLink
+from alatris.models.merge_suggestion import MergeSuggestion
 from alatris.models.participant import DealParticipant
 from alatris.models.query_log import QueryLog
 from alatris.models.subscription import ConversationSubscription
@@ -25,6 +26,7 @@ __all__ = [
     "Item",
     "Entity",
     "ItemEntityLink",
+    "MergeSuggestion",
     "Chunk",
     "EntityAlias",
     "ConversationSubscription",

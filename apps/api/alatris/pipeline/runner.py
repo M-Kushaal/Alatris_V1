@@ -17,7 +17,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from alatris.core.gateway import Gateway, get_gateway
 from alatris.core.storage import ObjectStore, get_object_store
-from alatris.core.vectors import VectorPoint, VectorStore, get_vector_store
+from alatris.core.vectors import (
+    VectorPoint,
+    VectorStore,
+    get_ref_vector_store,
+    get_vector_store,
+)
+from alatris.intelligence.deal_object import update_deal_object
+from alatris.intelligence.extract_refs import extract_references
+from alatris.intelligence.merge import detect_merges_for
+from alatris.intelligence.resolve import resolve_item_references
 from alatris.models.chunk import Chunk
 from alatris.models.item import Item
 from alatris.models.links import ItemEntityLink
@@ -27,6 +36,7 @@ from alatris.pipeline.detect import detect
 from alatris.pipeline.embed import embed_texts
 from alatris.pipeline.extract import Attachment, extract_text
 from alatris.pipeline.structured import extract_term_sheet
+from alatris.workers.tasks.backward_scan import run_backward_scan
 
 DEAL_LINK_TYPE = "belongs_to_deal"
 
@@ -212,6 +222,21 @@ async def run_item_pipeline(
         metadata.pop("termsheet", None)
         metadata.pop("extracted_fields", None)
 
+    # 6. Intelligence: references → resolution → links; retro-link + merges (Phase 3).
+    metadata["pipeline_stage"] = "intelligence"
+    get_ref_vector_store().delete_by_item(str(item.id))  # idempotent on reprocess
+    email_meta = metadata.get("email")
+    references = extract_references(
+        item_type=item_type, text=extraction.text, email_meta=email_meta
+    )
+    resolution = await resolve_item_references(session, item.id, references, deal_ids)
+    metadata["unresolved_refs"] = resolution.resolved_refs
+    await session.flush()
+    for entity_id in resolution.created_entity_ids:
+        await run_backward_scan(session, entity_id)
+        await detect_merges_for(session, uuid.UUID(entity_id))
+    await update_deal_object(session, deal_ids, item)
+
     metadata["extraction_method"] = extraction.method
     metadata["chunk_count"] = len(chunk_specs)
     metadata["pipeline_stage"] = "ready"
@@ -220,7 +245,7 @@ async def run_item_pipeline(
     await session.flush()
     await session.refresh(item)
 
-    # 6. Attachments → child items (once).
+    # 7. Attachments → child items (once).
     if extraction.attachments and not metadata.get("attachments_spawned"):
         await _spawn_attachments(
             session, item, extraction.attachments, deal_ids, storage, vectors, gateway
