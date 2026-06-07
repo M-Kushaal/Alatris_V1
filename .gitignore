@@ -22,6 +22,7 @@ build
 # Local data volumes
 qdrant_storage
 postgres_data
+.alatris_storage
 
 # OS cruft
 .DS_Store

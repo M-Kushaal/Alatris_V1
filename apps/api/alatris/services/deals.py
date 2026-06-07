@@ -4,14 +4,19 @@ from __future__ import annotations
 
 import re
 import uuid
+from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from alatris.core.config import get_settings
 from alatris.core.problems import ProblemException
 from alatris.models.entity import Entity
+from alatris.models.item import Item
+from alatris.models.links import ItemEntityLink
 from alatris.schemas.deal import DealCreate, DealOut
+
+DEAL_LINK_TYPE = "belongs_to_deal"
 
 _SLUG_NON_ALNUM = re.compile(r"[^a-z0-9]+")
 
@@ -32,7 +37,12 @@ def build_ingest_address(codename: str) -> str:
     return f"{slugify(codename)}@deals.{settings.ingest_domain}"
 
 
-def entity_to_deal_out(entity: Entity) -> DealOut:
+def entity_to_deal_out(
+    entity: Entity,
+    *,
+    item_count: int = 0,
+    last_activity_at: datetime | None = None,
+) -> DealOut:
     """Map a 'deal' :class:`Entity` row to a :class:`DealOut`."""
     metadata = entity.entity_metadata or {}
     mandate_type = metadata.get("mandate_type", "sell_side")
@@ -42,11 +52,34 @@ def entity_to_deal_out(entity: Entity) -> DealOut:
         mandate_type=mandate_type,
         stage=metadata.get("stage", "sourcing"),
         ingest_address=metadata.get("ingest_address", build_ingest_address(entity.name)),
-        item_count=0,
-        last_activity_at=None,
+        item_count=item_count,
+        last_activity_at=last_activity_at,
         created_at=entity.created_at,
         updated_at=entity.updated_at,
     )
+
+
+async def _deal_item_stats(
+    session: AsyncSession, deal_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, tuple[int, datetime | None]]:
+    """Return ``{deal_id: (item_count, last_activity_at)}`` for the given deals."""
+    if not deal_ids:
+        return {}
+    stmt = (
+        select(
+            ItemEntityLink.entity_id,
+            func.count(Item.id),
+            func.max(Item.created_at),
+        )
+        .join(Item, Item.id == ItemEntityLink.item_id)
+        .where(
+            ItemEntityLink.link_type == DEAL_LINK_TYPE,
+            ItemEntityLink.entity_id.in_(deal_ids),
+        )
+        .group_by(ItemEntityLink.entity_id)
+    )
+    result = await session.execute(stmt)
+    return {row[0]: (row[1], row[2]) for row in result.all()}
 
 
 async def create_deal(session: AsyncSession, payload: DealCreate) -> DealOut:
@@ -74,7 +107,16 @@ async def list_deals(session: AsyncSession) -> list[DealOut]:
     """Return all deal entities as :class:`DealOut`, newest first."""
     stmt = select(Entity).where(Entity.entity_type == "deal").order_by(Entity.created_at.desc())
     result = await session.execute(stmt)
-    return [entity_to_deal_out(entity) for entity in result.scalars().all()]
+    deals = list(result.scalars().all())
+    stats = await _deal_item_stats(session, [deal.id for deal in deals])
+    return [
+        entity_to_deal_out(
+            deal,
+            item_count=stats.get(deal.id, (0, None))[0],
+            last_activity_at=stats.get(deal.id, (0, None))[1],
+        )
+        for deal in deals
+    ]
 
 
 async def get_deal(session: AsyncSession, deal_id: str) -> DealOut:
@@ -97,4 +139,6 @@ async def get_deal(session: AsyncSession, deal_id: str) -> DealOut:
             title="Deal not found",
             detail=f"No deal exists with id {deal_id!r}.",
         )
-    return entity_to_deal_out(entity)
+    stats = await _deal_item_stats(session, [entity.id])
+    item_count, last_activity_at = stats.get(entity.id, (0, None))
+    return entity_to_deal_out(entity, item_count=item_count, last_activity_at=last_activity_at)

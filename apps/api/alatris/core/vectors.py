@@ -1,0 +1,131 @@
+"""Vector store for chunk embeddings.
+
+Qdrant holds chunk vectors keyed by ``chunks.id`` with a filterable payload
+(LLD §2.1). It is a derived store, rebuildable from PostgreSQL, so an in-process
+backend is used for dev/tests and the real Qdrant backend is selected by config.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+from alatris.core.config import get_settings
+
+
+@dataclass(frozen=True)
+class VectorPoint:
+    """A single upsertable point: an id, its vector, and a filterable payload."""
+
+    id: str
+    vector: list[float]
+    payload: dict[str, Any] = field(default_factory=dict)
+
+
+class VectorStore(Protocol):
+    """Upserts and counts chunk vectors in a named collection."""
+
+    def upsert(self, points: list[VectorPoint]) -> int:
+        """Upsert ``points``; return the number written."""
+        ...
+
+    def delete_by_item(self, item_id: str) -> int:
+        """Delete all points whose payload ``item_id`` matches; return count removed."""
+        ...
+
+    def count(self) -> int:
+        """Return the total number of stored points."""
+        ...
+
+
+class InMemoryVectorStore:
+    """Process-local dict-backed vector store. Not persistent; fine for dev/tests."""
+
+    def __init__(self) -> None:
+        self._points: dict[str, VectorPoint] = {}
+
+    def upsert(self, points: list[VectorPoint]) -> int:
+        for point in points:
+            self._points[point.id] = point
+        return len(points)
+
+    def delete_by_item(self, item_id: str) -> int:
+        to_remove = [pid for pid, p in self._points.items() if p.payload.get("item_id") == item_id]
+        for pid in to_remove:
+            del self._points[pid]
+        return len(to_remove)
+
+    def count(self) -> int:
+        return len(self._points)
+
+
+class QdrantVectorStore:
+    """Qdrant-backed store. Lazily imports ``qdrant_client`` so it is only required
+    when ``vector_backend=qdrant``. Ensures the collection exists on first use.
+    """
+
+    def __init__(self, url: str, collection: str, dim: int, api_key: str | None = None) -> None:
+        from qdrant_client import QdrantClient
+        from qdrant_client.http import models as qmodels
+
+        self._qmodels = qmodels
+        self._collection = collection
+        self._client = QdrantClient(url=url, api_key=api_key or None)
+        existing = {c.name for c in self._client.get_collections().collections}
+        if collection not in existing:
+            self._client.create_collection(
+                collection_name=collection,
+                vectors_config=qmodels.VectorParams(size=dim, distance=qmodels.Distance.COSINE),
+            )
+
+    def upsert(self, points: list[VectorPoint]) -> int:
+        if not points:
+            return 0
+        qpoints = [
+            self._qmodels.PointStruct(id=p.id, vector=p.vector, payload=p.payload) for p in points
+        ]
+        self._client.upsert(collection_name=self._collection, points=qpoints)
+        return len(points)
+
+    def delete_by_item(self, item_id: str) -> int:
+        flt = self._qmodels.Filter(
+            must=[
+                self._qmodels.FieldCondition(
+                    key="item_id", match=self._qmodels.MatchValue(value=item_id)
+                )
+            ]
+        )
+        self._client.delete(
+            collection_name=self._collection,
+            points_selector=self._qmodels.FilterSelector(filter=flt),
+        )
+        return 0  # Qdrant delete-by-filter does not return a count.
+
+    def count(self) -> int:
+        return self._client.count(collection_name=self._collection, exact=True).count
+
+
+_store: VectorStore | None = None
+
+
+def get_vector_store() -> VectorStore:
+    """Return the process-wide vector store configured from settings."""
+    global _store
+    if _store is None:
+        settings = get_settings()
+        if settings.vector_backend == "memory":
+            _store = InMemoryVectorStore()
+        else:
+            _store = QdrantVectorStore(
+                url=settings.qdrant_url,
+                collection=settings.qdrant_collection,
+                dim=settings.embedding_dim,
+                api_key=settings.qdrant_api_key,
+            )
+    return _store
+
+
+def reset_vector_store() -> None:
+    """Drop the cached store (used by tests to pick up overridden settings)."""
+    global _store
+    _store = None

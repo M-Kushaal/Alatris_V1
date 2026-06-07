@@ -65,6 +65,16 @@ services:
       JWT_SECRET: dev-only-change-me
       INGEST_DOMAIN: alatris.ai
       CORS_ORIGINS: http://localhost:3000
+      # Phase 1 ingestion.
+      INGEST_MODE: worker
+      STORAGE_BACKEND: local
+      LOCAL_STORAGE_DIR: /data/storage
+      VECTOR_BACKEND: qdrant
+      EMBEDDING_DIM: "8"
+      QDRANT_COLLECTION: chunks
+    volumes:
+      # Raw item bytes, shared with the worker so it can read what the API wrote.
+      - alatris_storage:/data/storage
     # Apply migrations on a fresh DB, then start the ASGI server.
     command: >
       sh -c "alembic upgrade head &&
@@ -96,6 +106,15 @@ services:
       JWT_SECRET: dev-only-change-me
       INGEST_DOMAIN: alatris.ai
       CORS_ORIGINS: http://localhost:3000
+      # Phase 1 ingestion (must match the api service).
+      INGEST_MODE: worker
+      STORAGE_BACKEND: local
+      LOCAL_STORAGE_DIR: /data/storage
+      VECTOR_BACKEND: qdrant
+      EMBEDDING_DIM: "8"
+      QDRANT_COLLECTION: chunks
+    volumes:
+      - alatris_storage:/data/storage
     command: celery -A alatris.workers.celery_app worker --loglevel=info
 
   # ---------------------------------------------------------------------------
@@ -118,4 +137,5 @@ services:
 volumes:
   postgres_data:
   qdrant_storage:
+  alatris_storage:
   # neo4j_data:

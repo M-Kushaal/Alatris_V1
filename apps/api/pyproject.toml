@@ -16,6 +16,7 @@ dependencies = [
     "redis",
     "httpx",
     "python-multipart",
+    "qdrant-client",
 ]
 
 [dependency-groups]

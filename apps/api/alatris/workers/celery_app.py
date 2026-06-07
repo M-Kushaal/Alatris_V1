@@ -28,3 +28,4 @@ celery_app.autodiscover_tasks(["alatris.workers.tasks"])
 # Eagerly import task modules so tasks register even without a running worker
 # (e.g. eager mode in tests).
 from alatris.workers.tasks import ping as _ping  # noqa: E402,F401
+from alatris.workers.tasks import process_item as _process_item  # noqa: E402,F401

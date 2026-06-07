@@ -91,3 +91,116 @@ export async function createDeal(body: DealCreate): Promise<DealOut> {
     body: JSON.stringify(body),
   });
 }
+
+// --- Items -----------------------------------------------------------------
+
+export type ItemType = "email" | "document" | "transcript";
+export type SubType =
+  | "term_sheet"
+  | "cim"
+  | "teaser"
+  | "nda"
+  | "ioi"
+  | "loi"
+  | "model"
+  | "research";
+export type DataLayer = "primary" | "secondary";
+export type ItemStatus = "processing" | "ready" | "failed";
+
+export interface ItemOut {
+  id: string;
+  deal_id: string | null;
+  item_type: ItemType;
+  sub_type: SubType | null;
+  data_layer: DataLayer;
+  source: string;
+  source_ref: string | null;
+  file_name: string | null;
+  status: ItemStatus;
+  chunk_count: number;
+  extracted_fields: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+  item_ts: string | null;
+}
+
+export interface ItemList {
+  items: ItemOut[];
+}
+
+export interface ItemFilters {
+  item_type?: ItemType;
+  sub_type?: SubType;
+  q?: string;
+}
+
+export interface ItemReclassify {
+  item_type?: ItemType;
+  sub_type?: SubType;
+  data_layer?: DataLayer;
+}
+
+export async function listItems(
+  dealId: string,
+  filters: ItemFilters = {}
+): Promise<ItemOut[]> {
+  const params = new URLSearchParams();
+  if (filters.item_type) params.set("item_type", filters.item_type);
+  if (filters.sub_type) params.set("sub_type", filters.sub_type);
+  if (filters.q) params.set("q", filters.q);
+  const query = params.toString();
+  const path = `/v1/deals/${encodeURIComponent(dealId)}/items${
+    query ? `?${query}` : ""
+  }`;
+  const data = await request<ItemList>(path);
+  return data.items;
+}
+
+export async function getItem(id: string): Promise<ItemOut> {
+  return request<ItemOut>(`/v1/items/${encodeURIComponent(id)}`);
+}
+
+export async function reclassifyItem(
+  id: string,
+  body: ItemReclassify
+): Promise<ItemOut> {
+  return request<ItemOut>(`/v1/items/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify(body),
+  });
+}
+
+// Multipart upload. Does not use `request` because the browser must set the
+// multipart boundary Content-Type itself.
+export async function uploadItems(
+  dealId: string,
+  files: File[]
+): Promise<ItemOut[]> {
+  const form = new FormData();
+  for (const file of files) {
+    form.append("files", file);
+  }
+  const res = await fetch(
+    `${API_URL}/v1/deals/${encodeURIComponent(dealId)}/items`,
+    { method: "POST", body: form, cache: "no-store" }
+  );
+  if (!res.ok) {
+    let problem: ProblemDetail | undefined;
+    try {
+      problem = (await res.json()) as ProblemDetail;
+    } catch {
+      problem = undefined;
+    }
+    throw new ApiError(
+      problem?.title ?? `Upload failed with status ${res.status}`,
+      res.status,
+      problem
+    );
+  }
+  return ((await res.json()) as ItemList).items;
+}
+
+// URL to stream an item's raw bytes (source viewer / download).
+export function itemRawUrl(id: string): string {
+  return `${API_URL}/v1/items/${encodeURIComponent(id)}/raw`;
+}

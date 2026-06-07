@@ -9,12 +9,19 @@ the Alembic migration, so it never reaches SQLite here).
 from __future__ import annotations
 
 import os
-from collections.abc import AsyncIterator
+import tempfile
+from collections.abc import AsyncIterator, Iterator
 
 # Configure environment BEFORE importing application modules that read settings.
 os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
 os.environ.setdefault("REDIS_URL", "redis://localhost:6379/0")
 os.environ.setdefault("GATEWAY_MODE", "mock")
+# Phase 1 ingestion: process inline (no broker), local storage, in-memory vectors.
+os.environ.setdefault("INGEST_MODE", "inline")
+os.environ.setdefault("STORAGE_BACKEND", "local")
+os.environ.setdefault("LOCAL_STORAGE_DIR", tempfile.mkdtemp(prefix="alatris-test-"))
+os.environ.setdefault("VECTOR_BACKEND", "memory")
+os.environ.setdefault("EMBEDDING_DIM", "8")
 
 import pytest  # noqa: E402
 import pytest_asyncio  # noqa: E402
@@ -112,3 +119,16 @@ async def client(
 def anyio_backend() -> str:
     """Force the asyncio backend for anyio-based tooling."""
     return "asyncio"
+
+
+@pytest.fixture(autouse=True)
+def _reset_stores() -> Iterator[None]:
+    """Reset the cached object/vector stores so each test starts clean."""
+    from alatris.core.storage import reset_object_store
+    from alatris.core.vectors import reset_vector_store
+
+    reset_object_store()
+    reset_vector_store()
+    yield
+    reset_object_store()
+    reset_vector_store()

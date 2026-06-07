@@ -7,6 +7,7 @@ provided only through the environment; nothing sensitive is hard-coded here.
 from __future__ import annotations
 
 from functools import lru_cache
+from typing import Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -69,6 +70,29 @@ class Settings(BaseSettings):
 
     # Model gateway.
     gateway_mode: str = Field(default="mock", validation_alias="GATEWAY_MODE")
+
+    # Ingestion. "worker" enqueues processing to Celery (prod); "inline" runs the
+    # pipeline in the request session (dev / tests, no broker required).
+    ingest_mode: Literal["worker", "inline"] = Field(
+        default="worker", validation_alias="INGEST_MODE"
+    )
+
+    # Object storage for raw item bytes. "local" writes to a directory (shared
+    # volume in compose); "s3" is reserved for a MinIO/S3 backend.
+    storage_backend: Literal["local", "s3"] = Field(
+        default="local", validation_alias="STORAGE_BACKEND"
+    )
+    local_storage_dir: str = Field(
+        default="./.alatris_storage", validation_alias="LOCAL_STORAGE_DIR"
+    )
+
+    # Vector store. "memory" is an in-process store (dev / tests); "qdrant" upserts
+    # to a Qdrant collection. ``embedding_dim`` sizes the collection vectors.
+    vector_backend: Literal["memory", "qdrant"] = Field(
+        default="memory", validation_alias="VECTOR_BACKEND"
+    )
+    embedding_dim: int = Field(default=8, validation_alias="EMBEDDING_DIM")
+    qdrant_collection: str = Field(default="chunks", validation_alias="QDRANT_COLLECTION")
 
     # Security.
     jwt_secret: str = Field(default="change-me", validation_alias="JWT_SECRET")
