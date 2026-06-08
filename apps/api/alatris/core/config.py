@@ -72,6 +72,12 @@ class Settings(BaseSettings):
     )
     # Ceiling on concurrent in-flight model calls (token-bucket / semaphore).
     llm_max_concurrency: int = Field(default=8, validation_alias="LLM_MAX_CONCURRENCY")
+    # Spend protection (Workstream E). Daily cost ceiling in USD across all routes;
+    # 0 disables the ceiling. Per-route requests/min default; 0 disables rate limits.
+    # Per-route override via ROUTE_<ROUTE>_RPM. Provider-side billing caps remain the
+    # only fully reliable backstop (see README).
+    daily_spend_usd: float = Field(default=0.0, validation_alias="DAILY_SPEND_USD")
+    llm_rate_per_min: int = Field(default=0, validation_alias="LLM_RATE_PER_MIN")
 
     # Ingestion. "worker" enqueues processing to Celery (prod); "inline" runs the
     # pipeline in the request session (dev / tests, no broker required).

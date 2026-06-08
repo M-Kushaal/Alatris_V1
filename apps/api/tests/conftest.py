@@ -133,13 +133,16 @@ def anyio_backend() -> str:
 @pytest.fixture(autouse=True)
 def _reset_stores() -> Iterator[None]:
     """Reset the cached object/vector stores so each test starts clean."""
+    from alatris.core.spend import reset_spend_tracker
     from alatris.core.storage import reset_object_store
     from alatris.core.vectors import reset_ref_vector_store, reset_vector_store
 
     reset_object_store()
     reset_vector_store()
     reset_ref_vector_store()
+    reset_spend_tracker()
     yield
     reset_object_store()
     reset_vector_store()
     reset_ref_vector_store()
+    reset_spend_tracker()

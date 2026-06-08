@@ -30,6 +30,7 @@ from tenacity import retry, stop_after_attempt, wait_exponential
 from alatris.core import gateway_mock
 from alatris.core.config import get_settings
 from alatris.core.gateway_config import Route, build_route_config, validate_gateway_config
+from alatris.core.spend import get_spend_tracker
 
 if TYPE_CHECKING:
     from alatris.core.config import Settings
@@ -77,6 +78,9 @@ class Gateway:
         # Per-instance route config: defaults + current env overrides. Built per
         # instance so reset_gateway() (tests / env changes) picks up new values.
         self.routes = build_route_config()
+        # Spend protection: per-route rate limit + daily cost ceiling. Disabled
+        # (no-op) in mock mode or when Redis is unavailable.
+        self._spend = get_spend_tracker()
         # Provider clients (lazily built only when a real mode is active).
         self._openai: Any = None
         self._aopenai: Any = None
@@ -121,10 +125,13 @@ class Gateway:
         resolved, cfg = self._cfg(route, overrides)
         if self.mode == "mock":
             return gateway_mock.mock_complete(resolved, user)
-        return self._complete_paid(cfg, system, user)
+        # Enforce rate limit + daily ceiling once, outside the retry wrapper, so a
+        # budget/rate refusal is not retried.
+        self._spend.enforce(str(resolved))
+        return self._complete_paid(resolved, cfg, system, user)
 
     @retry(wait=wait_exponential(min=1, max=20), stop=stop_after_attempt(5), reraise=True)
-    def _complete_paid(self, cfg: dict[str, Any], system: str, user: str) -> str:
+    def _complete_paid(self, route: Route, cfg: dict[str, Any], system: str, user: str) -> str:
         provider = cfg["provider"]
         with self._sync_sem:
             if provider in ("openai", "deepseek"):
@@ -137,6 +144,13 @@ class Gateway:
                     max_tokens=cfg.get("max_tokens", 2048),
                     temperature=cfg.get("temperature", 0.0),
                 )
+                usage = getattr(resp, "usage", None)
+                self._spend.record(
+                    str(route),
+                    cfg["model"],
+                    getattr(usage, "prompt_tokens", 0) or 0,
+                    getattr(usage, "completion_tokens", 0) or 0,
+                )
                 return str(resp.choices[0].message.content or "")
             if provider == "gemini":
                 resp = self._gemini.models.generate_content(
@@ -147,6 +161,13 @@ class Gateway:
                         "max_output_tokens": cfg.get("max_tokens", 2048),
                         "temperature": cfg.get("temperature", 0.0),
                     },
+                )
+                usage = getattr(resp, "usage_metadata", None)
+                self._spend.record(
+                    str(route),
+                    cfg["model"],
+                    getattr(usage, "prompt_token_count", 0) or 0,
+                    getattr(usage, "candidates_token_count", 0) or 0,
                 )
                 return str(resp.text or "")
         raise ValueError(f"unknown provider: {provider!r}")
@@ -170,6 +191,7 @@ class Gateway:
             return [gateway_mock.mock_embed(t) for t in texts]
         if not texts:
             return []
+        self._spend.enforce(str(Route.EMBED))
         return self._embed_paid(texts)
 
     @retry(wait=wait_exponential(min=1, max=20), stop=stop_after_attempt(5), reraise=True)
@@ -182,6 +204,10 @@ class Gateway:
             resp = self._openai.embeddings.create(
                 model=cfg["model"], input=safe, dimensions=get_settings().embedding_dim
             )
+        usage = getattr(resp, "usage", None)
+        self._spend.record(
+            str(Route.EMBED), cfg["model"], getattr(usage, "total_tokens", 0) or 0, 0
+        )
         return [list(item.embedding) for item in resp.data]
 
     # -- rerank (sync) -------------------------------------------------------
@@ -216,6 +242,8 @@ class Gateway:
                 yield token + " "
             return
         provider = cfg["provider"]
+        self._spend.enforce(str(resolved))
+        accumulated: list[str] = []
         async with self._async_sem:
             if provider in ("openai", "deepseek"):
                 stream = await self._async_oai(provider).chat.completions.create(
@@ -231,6 +259,7 @@ class Gateway:
                 async for chunk in stream:
                     delta = chunk.choices[0].delta.content
                     if delta:
+                        accumulated.append(delta)
                         yield delta
             elif provider == "gemini":
                 agen = await self._gemini.aio.models.generate_content_stream(
@@ -243,9 +272,15 @@ class Gateway:
                 )
                 async for chunk in agen:
                     if chunk.text:
+                        accumulated.append(chunk.text)
                         yield chunk.text
             else:
                 raise ValueError(f"unknown provider: {provider!r}")
+        # Streaming usage is not reliably available mid-stream; record an estimate
+        # (~4 chars/token) so the daily ceiling still reflects streamed answers.
+        prompt_tokens = (len(system) + len(user)) // 4
+        completion_tokens = len("".join(accumulated)) // 4
+        self._spend.record(str(resolved), cfg["model"], prompt_tokens, completion_tokens)
 
 
 _gateway: Gateway | None = None

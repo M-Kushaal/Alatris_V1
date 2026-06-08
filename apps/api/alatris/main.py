@@ -18,7 +18,9 @@ from alatris.core.problems import (
     problem_exception_handler,
     problem_response,
 )
+from alatris.core.spend import BudgetExceededError, RateLimitExceeded
 from alatris.core.vectors import DimensionMismatchError, verify_embedding_dim
+from alatris.routers import admin as admin_router
 from alatris.routers import deals as deals_router
 from alatris.routers import health as health_router
 from alatris.routers import items as items_router
@@ -52,6 +54,12 @@ async def validation_exception_handler(
     return problem_response(problem)
 
 
+async def spend_limit_handler(_request: Request, exc: Exception) -> JSONResponse:
+    """Render a spend-ceiling or rate-limit refusal as RFC 7807 problem+json (429)."""
+    title = "Budget exceeded" if isinstance(exc, BudgetExceededError) else "Rate limited"
+    return problem_response(Problem(title=title, status=429, detail=str(exc)))
+
+
 def create_app() -> FastAPI:
     """Build and configure the FastAPI application."""
     settings = get_settings()
@@ -83,8 +91,11 @@ def create_app() -> FastAPI:
     app.add_exception_handler(ProblemException, problem_exception_handler)  # type: ignore[arg-type]
     app.add_exception_handler(StarletteHTTPException, http_exception_handler)  # type: ignore[arg-type]
     app.add_exception_handler(RequestValidationError, validation_exception_handler)  # type: ignore[arg-type]
+    app.add_exception_handler(BudgetExceededError, spend_limit_handler)  # type: ignore[arg-type]
+    app.add_exception_handler(RateLimitExceeded, spend_limit_handler)  # type: ignore[arg-type]
 
     app.include_router(health_router.router)
+    app.include_router(admin_router.router)
     app.include_router(deals_router.router)
     app.include_router(items_router.router)
     app.include_router(query_router.router)
