@@ -24,6 +24,11 @@ dependencies = [
     "extract-msg",
 ]
 
+[project.optional-dependencies]
+# Phase 3 graph sync. Kept optional so the base image stays lean; installed in
+# the compose `intelligence` profile / when NEO4J_ENABLED=true.
+intelligence = ["neo4j"]
+
 [dependency-groups]
 dev = [
     "pytest",

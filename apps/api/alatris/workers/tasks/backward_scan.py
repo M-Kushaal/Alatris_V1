@@ -100,6 +100,28 @@ async def _mark_ref_resolved(
     await session.flush()
 
 
+_DEBOUNCE_TTL = 600  # seconds: at most one scan per entity per 10 minutes
+
+
+def _debounced(entity_id: str) -> bool:
+    """True if a scan for this entity ran within the debounce window.
+
+    Best-effort via Redis SET NX EX; if Redis is unavailable the scan proceeds
+    (correctness over deduplication). Only the worker path debounces — inline
+    ingestion calls :func:`run_backward_scan` directly.
+    """
+    try:  # pragma: no cover - requires a live Redis
+        import redis
+
+        from alatris.core.config import get_settings
+
+        client = redis.Redis.from_url(get_settings().redis_url)
+        acquired = client.set(f"bscan:{entity_id}", "1", nx=True, ex=_DEBOUNCE_TTL)
+        return not acquired
+    except Exception:
+        return False
+
+
 async def _scan(entity_id: str) -> int:
     from alatris.core.db import get_sessionmaker
 
@@ -117,4 +139,6 @@ async def _scan(entity_id: str) -> int:
 @celery_app.task(name="alatris.backward_scan")  # type: ignore[untyped-decorator]
 def backward_scan(entity_id: str) -> int:
     """Celery entry point for the backward scan; returns retro-links created."""
+    if _debounced(entity_id):
+        return 0
     return asyncio.run(_scan(entity_id))

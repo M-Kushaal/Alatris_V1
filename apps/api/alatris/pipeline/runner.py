@@ -25,6 +25,7 @@ from alatris.core.vectors import (
 )
 from alatris.intelligence.deal_object import update_deal_object
 from alatris.intelligence.extract_refs import extract_references
+from alatris.intelligence.graph_sync import sync_item as sync_item_graph
 from alatris.intelligence.merge import detect_merges_for
 from alatris.intelligence.resolve import resolve_item_references
 from alatris.models.chunk import Chunk
@@ -236,6 +237,7 @@ async def run_item_pipeline(
         await run_backward_scan(session, entity_id)
         await detect_merges_for(session, uuid.UUID(entity_id))
     await update_deal_object(session, deal_ids, item)
+    await sync_item_graph(session, item.id)  # write-behind to Neo4j (no-op when off)
 
     metadata["extraction_method"] = extraction.method
     metadata["chunk_count"] = len(chunk_specs)

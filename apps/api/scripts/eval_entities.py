@@ -18,9 +18,13 @@ from __future__ import annotations
 import sys
 
 from alatris.intelligence.extract_refs import extract_references
+from alatris.intelligence.resolve import score_match
+from alatris.models.alias import EntityAlias
+from alatris.models.entity import Entity
 
 PRECISION_FLOOR = 0.90
 RECALL_FLOOR = 0.75
+RESOLUTION_FLOOR = 0.85
 
 # Each case: (label, item_type, text, email_meta, expected inferred-name set).
 CASES: list[tuple[str, str, str, dict[str, str] | None, set[str]]] = [
@@ -55,7 +59,62 @@ CASES: list[tuple[str, str, str, dict[str, str] | None, set[str]]] = [
         None,
         {"Falcon Industries", "Crestline Advisors"},
     ),
+    (
+        "ioi_email",
+        "email",
+        "We are pleased to submit our indication of interest.",
+        {"from": "Helena Schmidt <helena@northgate.com>", "to": "deals@advisory.com", "cc": ""},
+        {"Helena Schmidt", "Northgate", "deals", "Advisory"},
+    ),
+    (
+        "freemail_email",
+        "email",
+        "Quick note before the call.",
+        {"from": "Tom Reed <tom.reed@gmail.com>", "to": "banker@advisory.com", "cc": ""},
+        {"Tom Reed", "banker", "Advisory"},  # gmail.com is free-mail → no company
+    ),
+    (
+        "board_transcript",
+        "transcript",
+        "Chair: Let's begin.\n"
+        "Director: We met Priya, a managing director at Crestline Equity.\n"
+        "Chair: Noted.",
+        None,
+        {"Priya", "Crestline Equity"},
+    ),
+    (
+        "loi_doc",
+        "document",
+        "This letter of intent is between Apex Capital and Meridian Partners.",
+        None,
+        {"Apex Capital", "Meridian Partners"},
+    ),
 ]
+
+# Resolution cases: a reference's (name/email/domain) against candidate entities;
+# the highest-scoring candidate must be the expected one (or None when the best
+# score is below the review threshold). The deterministic scorer is the seam for
+# a real model.
+_RAJESH = Entity(entity_type="person", name="Rajesh Kumar", status="confirmed")
+_RAJESH_ALIASES = [
+    EntityAlias(
+        entity_id=_RAJESH.id, alias_text="rajesh.kumar@apexcap.com", alias_type="email_address"
+    ),
+    EntityAlias(entity_id=_RAJESH.id, alias_text="Rajesh Kumar", alias_type="formal_name"),
+]
+_HELENA = Entity(entity_type="person", name="Helena Schmidt", status="confirmed")
+_HELENA_ALIASES = [
+    EntityAlias(entity_id=_HELENA.id, alias_text="Helena Schmidt", alias_type="formal_name")
+]
+
+RESOLUTION_CASES: list[tuple[str, str, str | None, str | None]] = [
+    # (label, ref name, ref email, expected entity name or None)
+    ("email_exact", "whoever", "rajesh.kumar@apexcap.com", "Rajesh Kumar"),
+    ("first_name", "Rajesh", None, "Rajesh Kumar"),
+    ("full_name", "Helena Schmidt", None, "Helena Schmidt"),
+    ("stranger", "Quentin Vale", None, None),
+]
+_CANDIDATES = [(_RAJESH, _RAJESH_ALIASES), (_HELENA, _HELENA_ALIASES)]
 
 
 def _normalise(name: str) -> str:
@@ -89,7 +148,37 @@ def main() -> int:
         f"overall precision={precision:.0%} (floor {PRECISION_FLOOR:.0%}), "
         f"recall={recall:.0%} (floor {RECALL_FLOOR:.0%})"
     )
-    return 0 if precision >= PRECISION_FLOOR and recall >= RECALL_FLOOR else 1
+
+    # Resolution accuracy on the resolvable subset.
+    print()
+    print(f"{'resolution case':22s} expected -> predicted  ok")
+    print("-" * 78)
+    resolved_ok = 0
+    from alatris.intelligence.resolve import REVIEW_THRESHOLD
+
+    for label, name, email, expected in RESOLUTION_CASES:
+        best_name: str | None = None
+        best_conf = 0.0
+        for entity, aliases in _CANDIDATES:
+            conf, _ = score_match(
+                name=name, email=email, domain=None, entity=entity, aliases=aliases
+            )
+            if conf > best_conf:
+                best_conf, best_name = conf, entity.name
+        predicted = best_name if best_conf >= REVIEW_THRESHOLD else None
+        ok = predicted == expected
+        resolved_ok += int(ok)
+        print(f"{label:22s} {str(expected):20s} -> {str(predicted):16s} {'Y' if ok else 'N'}")
+    resolution_acc = resolved_ok / len(RESOLUTION_CASES) if RESOLUTION_CASES else 0.0
+    print("-" * 78)
+    print(f"resolution accuracy={resolution_acc:.0%} (floor {RESOLUTION_FLOOR:.0%})")
+
+    ok = (
+        precision >= PRECISION_FLOOR
+        and recall >= RECALL_FLOOR
+        and resolution_acc >= RESOLUTION_FLOOR
+    )
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

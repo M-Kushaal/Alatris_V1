@@ -10,7 +10,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from alatris.intelligence.extract_refs import extract_references
-from alatris.intelligence.graph_sync import CO_OCCURS_CYPHER, GraphSync
+from alatris.intelligence.graph_sync import (
+    BUYER_IN_CYPHER,
+    CO_OCCURS_CYPHER,
+    WORKS_AT_CYPHER,
+    GraphSync,
+)
 from alatris.intelligence.merge import accept_merge, detect_merges_for, orphan_link_count
 from alatris.intelligence.resolve import score_match
 from alatris.models.alias import EntityAlias
@@ -78,7 +83,7 @@ def test_score_match_buckets() -> None:
     assert conf < 0.5
 
 
-def test_graph_sync_co_occurs_increments_via_runner() -> None:
+def test_graph_sync_edges_via_runner() -> None:
     calls: list[tuple[str, dict]] = []
 
     class FakeRunner:
@@ -88,9 +93,29 @@ def test_graph_sync_co_occurs_increments_via_runner() -> None:
     graph = GraphSync(FakeRunner())
     graph.sync_co_occurrence(a="A", b="B", last_seen="2026-01-01")
     graph.sync_co_occurrence(a="A", b="B", last_seen="2026-01-02")
-    assert len(calls) == 2
-    assert all(call[0] == CO_OCCURS_CYPHER for call in calls)
+    graph.sync_works_at(person="A", company="C")
+    graph.sync_buyer_in(company="C", deal="D", status="term_sheet_received")
+    assert [c[0] for c in calls] == [
+        CO_OCCURS_CYPHER,
+        CO_OCCURS_CYPHER,
+        WORKS_AT_CYPHER,
+        BUYER_IN_CYPHER,
+    ]
+    # The weight increment lives in the Cypher (asserts the edge accrues weight).
     assert "coalesce(r.weight, 0) + 1" in CO_OCCURS_CYPHER
+
+
+async def test_reconcile_graph_noop_when_disabled(
+    session_factory: async_sessionmaker,
+) -> None:
+    # With NEO4J_ENABLED off (test default), reconcile reports PG counts and does
+    # not touch a graph — the system runs unharmed with Neo4j absent.
+    from alatris.intelligence.graph_sync import reconcile_graph
+
+    async with session_factory() as session:
+        report = await reconcile_graph(session)
+    assert report["graph_nodes"] == 0
+    assert report["rebuilt"] == 0
 
 
 # --- integration ------------------------------------------------------------
@@ -150,6 +175,56 @@ async def test_dinner_transcript_backward_scan(
     items = (await client.get(f"/v1/entities/{entity.id}/items")).json()["items"]
     item_ids = {i["id"] for i in items}
     assert transcript["id"] in item_ids
+
+
+async def test_no_auto_link_below_threshold(
+    client: AsyncClient, session_factory: async_sessionmaker
+) -> None:
+    """Exit-Gate hard no-go: no auto-created link may have confidence < 0.85."""
+    deal_id = await _deal(client, "Threshold Deal")
+    await client.post(
+        f"/v1/deals/{deal_id}/items",
+        files=[("files", ("dinner.txt", DINNER_TXT, "text/plain"))],
+    )
+    await client.post(
+        f"/v1/deals/{deal_id}/items",
+        files=[("files", ("rajesh.eml", RAJESH_EML, "message/rfc822"))],
+    )
+    async with session_factory() as session:
+        autos = (
+            (
+                await session.execute(
+                    select(ItemEntityLink).where(ItemEntityLink.review_status == "auto")
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert autos, "expected some auto links"
+        assert all(link.confidence >= 0.85 for link in autos)
+
+
+async def test_entity_items_span_types(
+    client: AsyncClient, session_factory: async_sessionmaker
+) -> None:
+    """'Everything related to X' returns items across types (email + transcript)."""
+    deal_id = await _deal(client, "Types Deal")
+    await client.post(
+        f"/v1/deals/{deal_id}/items",
+        files=[("files", ("dinner.txt", DINNER_TXT, "text/plain"))],
+    )
+    await client.post(
+        f"/v1/deals/{deal_id}/items",
+        files=[("files", ("rajesh.eml", RAJESH_EML, "message/rfc822"))],
+    )
+    async with session_factory() as session:
+        entity = (
+            await session.execute(select(Entity).where(Entity.name == "Rajesh Kumar"))
+        ).scalar_one()
+    items = (await client.get(f"/v1/entities/{entity.id}/items")).json()["items"]
+    types = {item["item_type"] for item in items}
+    assert "email" in types
+    assert "transcript" in types
 
 
 async def test_merge_accept_repoints_and_no_orphans(

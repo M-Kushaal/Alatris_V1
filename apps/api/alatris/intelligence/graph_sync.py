@@ -12,9 +12,15 @@ The Cypher is real; the runtime is exercised only with the compose
 
 from __future__ import annotations
 
+import uuid
 from typing import Any, Protocol
 
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from alatris.core.config import get_settings
+from alatris.models.entity import Entity
+from alatris.models.links import ItemEntityLink
 
 # MERGE an entity node by its PostgreSQL id.
 ENTITY_CYPHER = "MERGE (e:Entity {pg_id: $pg_id}) SET e.name = $name, e.type = $type"
@@ -26,6 +32,23 @@ CO_OCCURS_CYPHER = (
     "MERGE (a)-[r:CO_OCCURS]->(b) "
     "SET r.weight = coalesce(r.weight, 0) + 1, r.last_seen = $last_seen"
 )
+
+# MERGE a person→company employment edge.
+WORKS_AT_CYPHER = (
+    "MERGE (p:Entity {pg_id: $person}) "
+    "MERGE (c:Entity {pg_id: $company}) "
+    "MERGE (p)-[:WORKS_AT]->(c)"
+)
+
+# MERGE a company→deal buyer edge with its status.
+BUYER_IN_CYPHER = (
+    "MERGE (c:Entity {pg_id: $company}) "
+    "MERGE (d:Entity {pg_id: $deal}) "
+    "MERGE (c)-[r:BUYER_IN]->(d) "
+    "SET r.status = $status"
+)
+
+COUNT_NODES_CYPHER = "MATCH (e:Entity) RETURN count(e) AS n"
 
 
 class CypherRunner(Protocol):
@@ -46,6 +69,12 @@ class GraphSync:
     def sync_co_occurrence(self, *, a: str, b: str, last_seen: str | None = None) -> None:
         self._runner.run(CO_OCCURS_CYPHER, {"a": a, "b": b, "last_seen": last_seen})
 
+    def sync_works_at(self, *, person: str, company: str) -> None:
+        self._runner.run(WORKS_AT_CYPHER, {"person": person, "company": company})
+
+    def sync_buyer_in(self, *, company: str, deal: str, status: str) -> None:
+        self._runner.run(BUYER_IN_CYPHER, {"company": company, "deal": deal, "status": status})
+
 
 def _connect() -> GraphSync | None:
     """Return a GraphSync if Neo4j is enabled and reachable, else None."""
@@ -62,12 +91,105 @@ def _connect() -> GraphSync | None:
         return None
 
 
-def sync_entity(*, pg_id: str, name: str, entity_type: str) -> None:
-    """Best-effort entity node sync; no-op when Neo4j is off/unreachable."""
+DEAL_LINK_TYPE = "belongs_to_deal"
+
+
+async def sync_item(session: AsyncSession, item_id: uuid.UUID) -> None:
+    """Write-behind: mirror an item's entities + edges into Neo4j (best-effort).
+
+    No-op when Neo4j is disabled/unreachable (PostgreSQL stays the source of
+    truth). In production this would be enqueued; here it runs inline and is
+    fully guarded so it can never break the ingestion path.
+    """
+    if not get_settings().neo4j_enabled:
+        return
     graph = _connect()
     if graph is None:
         return
-    try:  # pragma: no cover - requires live Neo4j
-        graph.sync_entity(pg_id=pg_id, name=name, entity_type=entity_type)
+    try:  # pragma: no cover - requires a live Neo4j
+        rows = (
+            (
+                await session.execute(
+                    select(Entity)
+                    .join(ItemEntityLink, ItemEntityLink.entity_id == Entity.id)
+                    .where(ItemEntityLink.item_id == item_id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        people = [e for e in rows if e.entity_type == "person"]
+        companies = [e for e in rows if e.entity_type == "company"]
+        for entity in rows:
+            graph.sync_entity(
+                pg_id=str(entity.id), name=entity.name, entity_type=entity.entity_type
+            )
+        # CO_OCCURS for every co-mentioned pair; WORKS_AT for person↔company.
+        for i, a in enumerate(rows):
+            for b in rows[i + 1 :]:
+                graph.sync_co_occurrence(a=str(a.id), b=str(b.id))
+        for person in people:
+            for company in companies:
+                graph.sync_works_at(person=str(person.id), company=str(company.id))
     except Exception:
-        return  # Neo4j down degrades silently; PostgreSQL remains truth.
+        return  # Neo4j down degrades silently.
+
+
+async def reconcile_graph(session: AsyncSession) -> dict[str, int]:
+    """Compare node count vs PostgreSQL; rebuild on drift. Returns a drift report."""
+    report = {"pg_entities": 0, "graph_nodes": 0, "rebuilt": 0}
+    pg_count = int((await session.execute(select(func.count()).select_from(Entity))).scalar_one())
+    report["pg_entities"] = pg_count
+    graph = _connect()
+    if graph is None:
+        return report
+    try:  # pragma: no cover - requires a live Neo4j
+        result = graph._runner.run(COUNT_NODES_CYPHER, {})
+        report["graph_nodes"] = int(next(iter(result))["n"])
+        if report["graph_nodes"] != pg_count:
+            report["rebuilt"] = await rebuild_graph(session)
+    except Exception:
+        return report
+    return report
+
+
+async def rebuild_graph(session: AsyncSession) -> int:
+    """Re-sync every entity node from PostgreSQL. Returns nodes synced."""
+    graph = _connect()
+    if graph is None:
+        return 0
+    entities = (await session.execute(select(Entity))).scalars().all()
+    synced = 0
+    for entity in entities:  # pragma: no cover - requires a live Neo4j
+        try:
+            graph.sync_entity(
+                pg_id=str(entity.id), name=entity.name, entity_type=entity.entity_type
+            )
+            synced += 1
+        except Exception:
+            continue
+    return synced
+
+
+def _main() -> None:  # pragma: no cover - operational entry point
+    import argparse
+    import asyncio
+
+    parser = argparse.ArgumentParser(description="Neo4j graph sync utilities.")
+    parser.add_argument("--rebuild", action="store_true", help="full rebuild from PostgreSQL")
+    args = parser.parse_args()
+
+    async def run() -> None:
+        from alatris.core.db import get_sessionmaker
+
+        async with get_sessionmaker()() as session:
+            if args.rebuild:
+                print(f"rebuilt {await rebuild_graph(session)} nodes")
+            else:
+                print(await reconcile_graph(session))
+
+    asyncio.run(run())
+
+
+if __name__ == "__main__":  # pragma: no cover
+    _main()

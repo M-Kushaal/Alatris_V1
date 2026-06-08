@@ -118,24 +118,26 @@ services:
     command: celery -A alatris.workers.celery_app worker --loglevel=info
 
   # ---------------------------------------------------------------------------
-  # Neo4j is feature-flagged (NEO4J_ENABLED, Phase 3) and intentionally NOT part
-  # of the default stack. Uncomment to experiment locally; also set
-  # NEO4J_ENABLED=true on the api/worker services.
-  #
-  # neo4j:
-  #   image: neo4j:5
-  #   restart: unless-stopped
-  #   environment:
-  #     NEO4J_AUTH: neo4j/alatrisdev
-  #   ports:
-  #     - "7474:7474"   # HTTP browser
-  #     - "7687:7687"   # Bolt
-  #   volumes:
-  #     - neo4j_data:/data
+  # Neo4j (Phase 3) lives in the optional `intelligence` profile so the default
+  # stack stays lean. Start it with:
+  #   docker compose --profile intelligence up
+  # and set NEO4J_ENABLED=true on the api/worker services to turn on graph sync.
+  # When stopped, the app degrades silently (PostgreSQL remains the truth).
+  neo4j:
+    image: neo4j:5
+    profiles: ["intelligence"]
+    restart: unless-stopped
+    environment:
+      NEO4J_AUTH: neo4j/alatrisdev
+    ports:
+      - "7474:7474"   # HTTP browser
+      - "7687:7687"   # Bolt
+    volumes:
+      - neo4j_data:/data
   # ---------------------------------------------------------------------------
 
 volumes:
   postgres_data:
   qdrant_storage:
   alatris_storage:
-  # neo4j_data:
+  neo4j_data:
