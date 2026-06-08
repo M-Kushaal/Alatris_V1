@@ -12,19 +12,9 @@ from typing import Literal
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-# Per-route model placeholders. Each route maps to a provider/model/tier.
-# tier is "F" (free) or "Q" (quality/paid). These are Phase 0 defaults and are
-# overridable via the ROUTE_MODELS env var (JSON object) if needed.
-DEFAULT_ROUTE_MODELS: dict[str, dict[str, str]] = {
-    "classify": {"provider": "mock", "model": "mock-classify", "tier": "F"},
-    "extract": {"provider": "mock", "model": "mock-extract", "tier": "Q"},
-    "resolve": {"provider": "mock", "model": "mock-resolve", "tier": "F"},
-    "vision": {"provider": "mock", "model": "mock-vision", "tier": "Q"},
-    "structured": {"provider": "mock", "model": "mock-structured", "tier": "Q"},
-    "answer": {"provider": "mock", "model": "mock-answer", "tier": "Q"},
-    "embed": {"provider": "mock", "model": "mock-embed", "tier": "F"},
-    "rerank": {"provider": "mock", "model": "mock-rerank", "tier": "F"},
-}
+# Per-route model assignment is env-driven and lives in
+# :mod:`alatris.core.gateway_config` (ROUTE_DEFAULTS + ROUTE_<ROUTE>_* env vars),
+# not here, so the gateway is the single source of truth for model selection.
 
 
 class Settings(BaseSettings):
@@ -135,12 +125,6 @@ class Settings(BaseSettings):
 
     # CORS. Comma-separated string in env; parsed to a list.
     cors_origins: str = Field(default="http://localhost:3000", validation_alias="CORS_ORIGINS")
-
-    # Per-route model placeholders. Overridable wholesale via ROUTE_MODELS env (JSON).
-    route_models: dict[str, dict[str, str]] = Field(
-        default_factory=lambda: {k: dict(v) for k, v in DEFAULT_ROUTE_MODELS.items()},
-        validation_alias="ROUTE_MODELS",
-    )
 
     @property
     def cors_origins_list(self) -> list[str]:

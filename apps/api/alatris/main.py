@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from alatris.core.config import get_settings
+from alatris.core.gateway_config import validate_gateway_config
 from alatris.core.problems import (
     Problem,
     ProblemException,
@@ -51,6 +52,9 @@ async def validation_exception_handler(
 def create_app() -> FastAPI:
     """Build and configure the FastAPI application."""
     settings = get_settings()
+    # Fail fast at boot on a misconfigured real-mode gateway (no-op in mock):
+    # missing provider key, mock embedding dim, or an empty route model id.
+    validate_gateway_config(settings)
     app = FastAPI(title="Alatris API", version="0.1.0")
 
     app.add_middleware(

@@ -29,7 +29,7 @@ from tenacity import retry, stop_after_attempt, wait_exponential
 
 from alatris.core import gateway_mock
 from alatris.core.config import get_settings
-from alatris.core.gateway_config import ROUTE_CONFIG, Route
+from alatris.core.gateway_config import Route, build_route_config, validate_gateway_config
 
 if TYPE_CHECKING:
     from alatris.core.config import Settings
@@ -74,6 +74,9 @@ class Gateway:
         cap = max(1, settings.llm_max_concurrency)
         self._sync_sem = threading.Semaphore(cap)
         self._async_sem = asyncio.Semaphore(cap)
+        # Per-instance route config: defaults + current env overrides. Built per
+        # instance so reset_gateway() (tests / env changes) picks up new values.
+        self.routes = build_route_config()
         # Provider clients (lazily built only when a real mode is active).
         self._openai: Any = None
         self._aopenai: Any = None
@@ -81,6 +84,8 @@ class Gateway:
         self._adeepseek: Any = None
         self._gemini: Any = None
         if self.mode in ("paid", "free"):
+            # Fail fast on a misconfigured real-mode gateway before any call runs.
+            validate_gateway_config(settings, self.routes)
             self._init_clients(settings)
 
     def _init_clients(self, settings: Settings) -> None:
@@ -100,10 +105,9 @@ class Gateway:
 
             self._gemini = genai.Client(api_key=settings.google_api_key)
 
-    @staticmethod
-    def _cfg(route: Route | str, overrides: dict[str, Any]) -> tuple[Route, dict[str, Any]]:
+    def _cfg(self, route: Route | str, overrides: dict[str, Any]) -> tuple[Route, dict[str, Any]]:
         resolved = Route(route)
-        return resolved, {**ROUTE_CONFIG[resolved], **overrides}
+        return resolved, {**self.routes[resolved], **overrides}
 
     def _sync_oai(self, provider: str) -> Any:
         return self._deepseek if provider == "deepseek" else self._openai
@@ -170,7 +174,7 @@ class Gateway:
 
     @retry(wait=wait_exponential(min=1, max=20), stop=stop_after_attempt(5), reraise=True)
     def _embed_paid(self, texts: list[str]) -> list[list[float]]:
-        cfg = ROUTE_CONFIG[Route.EMBED]
+        cfg = self.routes[Route.EMBED]
         # The embeddings API rejects empty strings; substitute a single space so
         # the request never 400s and the result count/order matches ``texts``.
         safe = [t if t.strip() else " " for t in texts]
