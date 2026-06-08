@@ -74,6 +74,13 @@ class VectorStore(Protocol):
         """Return the total number of stored points."""
         ...
 
+    def existing_shas(self, ids: list[str]) -> dict[str, str]:
+        """Return ``{id: text_sha256}`` for the given ids that are present.
+
+        Used by the re-embed job to skip chunks whose text is unchanged.
+        """
+        ...
+
 
 class InMemoryVectorStore:
     """Process-local dict-backed vector store. Not persistent; fine for dev/tests."""
@@ -127,6 +134,16 @@ class InMemoryVectorStore:
 
     def count(self) -> int:
         return len(self._points)
+
+    def existing_shas(self, ids: list[str]) -> dict[str, str]:
+        result: dict[str, str] = {}
+        for pid in ids:
+            point = self._points.get(pid)
+            if point is not None:
+                sha = point.payload.get("text_sha256")
+                if isinstance(sha, str):
+                    result[pid] = sha
+        return result
 
 
 class QdrantVectorStore:
@@ -220,6 +237,22 @@ class QdrantVectorStore:
 
     def count(self) -> int:
         return self._client.count(collection_name=self._collection, exact=True).count
+
+    def existing_shas(self, ids: list[str]) -> dict[str, str]:
+        if not ids:
+            return {}
+        records = self._client.retrieve(
+            collection_name=self._collection,
+            ids=list(ids),
+            with_payload=["text_sha256"],
+            with_vectors=False,
+        )
+        result: dict[str, str] = {}
+        for record in records:
+            sha = (record.payload or {}).get("text_sha256")
+            if isinstance(sha, str):
+                result[str(record.id)] = sha
+        return result
 
 
 _store: VectorStore | None = None

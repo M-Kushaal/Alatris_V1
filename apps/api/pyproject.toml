@@ -87,3 +87,6 @@ ignore_missing_imports = true
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+# Put the apps/api root on sys.path so tests can import the operational
+# scripts/ package (reembed, evals) alongside the installed alatris package.
+pythonpath = ["."]
