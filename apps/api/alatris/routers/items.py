@@ -22,7 +22,7 @@ from alatris.schemas.item import (
 )
 from alatris.services import items as item_service
 
-router = APIRouter(prefix="/v1", tags=["items"])
+router = APIRouter(prefix="/v1", tags=["items"], dependencies=[Depends(get_current_principal)])
 
 
 @router.post(
@@ -33,7 +33,7 @@ router = APIRouter(prefix="/v1", tags=["items"])
 async def upload_items(
     deal_id: str,
     session: Annotated[AsyncSession, Depends(get_session)],
-    _principal: Annotated[Principal, Depends(get_current_principal)],
+    principal: Annotated[Principal, Depends(get_current_principal)],
     files: Annotated[list[UploadFile], File(description="One or more files to ingest")],
 ) -> ItemListOut:
     """Upload one or more files to a deal. Returns provisional items immediately.
@@ -41,7 +41,7 @@ async def upload_items(
     In ``inline`` ingest mode the pipeline runs in this request; in ``worker``
     mode each item is enqueued for the Celery worker and returned as ``processing``.
     """
-    await require_deal_access(deal_id)
+    await require_deal_access(session, principal, deal_id)
     if len(files) > item_service.MAX_UPLOAD_FILES:
         raise ProblemException(
             status=400,
@@ -89,7 +89,7 @@ async def upload_items(
 async def list_deal_items(
     deal_id: str,
     session: Annotated[AsyncSession, Depends(get_session)],
-    _principal: Annotated[Principal, Depends(get_current_principal)],
+    principal: Annotated[Principal, Depends(get_current_principal)],
     item_type: Annotated[str | None, Query()] = None,
     sub_type: Annotated[str | None, Query()] = None,
     data_layer: Annotated[str | None, Query()] = None,
@@ -99,7 +99,7 @@ async def list_deal_items(
     cursor: Annotated[str | None, Query()] = None,
 ) -> ItemListOut:
     """The database-view feed: items linked to the deal, filterable + paginated."""
-    await require_deal_access(deal_id)
+    await require_deal_access(session, principal, deal_id)
     items, next_cursor = await item_service.list_items(
         session,
         deal_id,

@@ -105,8 +105,17 @@ async def client(
         finally:
             await fake.aclose()
 
+    from alatris.core.auth import Principal, get_current_principal
+    from alatris.models.base import DEFAULT_WORKSPACE_ID
+
+    def override_principal() -> Principal:
+        return Principal(subject="test-user", workspace_id=DEFAULT_WORKSPACE_ID)
+
     app.dependency_overrides[get_session] = override_get_session
     app.dependency_overrides[check_redis] = override_check_redis
+    # Inject a valid principal so endpoint tests skip the bearer-token dance; the
+    # auth dependency itself is exercised directly in test_auth.py.
+    app.dependency_overrides[get_current_principal] = override_principal
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:

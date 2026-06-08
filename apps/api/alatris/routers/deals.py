@@ -13,7 +13,11 @@ from alatris.core.db import get_session
 from alatris.schemas.deal import DealCreate, DealOut
 from alatris.services import deals as deal_service
 
-router = APIRouter(prefix="/v1/deals", tags=["deals"])
+router = APIRouter(
+    prefix="/v1/deals",
+    tags=["deals"],
+    dependencies=[Depends(get_current_principal)],
+)
 
 
 class DealListOut(BaseModel):
@@ -45,8 +49,8 @@ async def list_deals(
 async def get_deal(
     deal_id: str,
     session: Annotated[AsyncSession, Depends(get_session)],
-    _principal: Annotated[Principal, Depends(get_current_principal)],
+    principal: Annotated[Principal, Depends(get_current_principal)],
 ) -> DealOut:
     """Get a single deal by id. Raises 404 problem+json if missing."""
-    await require_deal_access(deal_id)
+    await require_deal_access(session, principal, deal_id)
     return await deal_service.get_deal(session, deal_id)

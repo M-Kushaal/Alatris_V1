@@ -35,7 +35,9 @@ from alatris.schemas.item import ItemListOut
 from alatris.services import items as item_service
 from alatris.workers.tasks.backward_scan import run_backward_scan
 
-router = APIRouter(prefix="/v1", tags=["intelligence"])
+router = APIRouter(
+    prefix="/v1", tags=["intelligence"], dependencies=[Depends(get_current_principal)]
+)
 
 DEAL_LINK_TYPE = "belongs_to_deal"
 

@@ -39,7 +39,7 @@ from alatris.retrieval.retrieve import hybrid_retrieve
 from alatris.schemas.query import ChunkOut, QueryRequest
 from alatris.services import deals as deal_service
 
-router = APIRouter(prefix="/v1", tags=["query"])
+router = APIRouter(prefix="/v1", tags=["query"], dependencies=[Depends(get_current_principal)])
 
 DEAL_LINK_TYPE = "belongs_to_deal"
 
@@ -119,14 +119,14 @@ async def query_deal(
     deal_id: str,
     payload: QueryRequest,
     session: Annotated[AsyncSession, Depends(get_session)],
-    _principal: Annotated[Principal, Depends(get_current_principal)],
+    principal: Annotated[Principal, Depends(get_current_principal)],
 ) -> StreamingResponse:
     """Answer a question over the deal's corpus, streaming tokens + citations.
 
     All DB work (retrieval, validation, query-log write) happens here before the
     response streams, so the SSE generator needs no live session.
     """
-    await require_deal_access(deal_id)
+    await require_deal_access(session, principal, deal_id)
     await deal_service.get_deal(session, deal_id)  # 404s on unknown/invalid id
 
     started = time.perf_counter()

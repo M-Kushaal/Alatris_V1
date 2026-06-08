@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from alatris.core.auth import Principal, get_current_principal
+from alatris.core.auth import Principal, get_current_principal, require_deal_access
 from alatris.core.db import get_session
 from alatris.core.problems import ProblemException
 from alatris.models.audit_log import AuditLog
@@ -35,7 +35,7 @@ from alatris.schemas.scope import (
 )
 from alatris.services.audit import write_audit
 
-router = APIRouter(prefix="/v1", tags=["scope"])
+router = APIRouter(prefix="/v1", tags=["scope"], dependencies=[Depends(get_current_principal)])
 
 _STALE_AFTER = timedelta(minutes=30)
 
@@ -44,9 +44,10 @@ _STALE_AFTER = timedelta(minutes=30)
 async def get_scope_screen(
     deal_id: str,
     session: Annotated[AsyncSession, Depends(get_session)],
-    _principal: Annotated[Principal, Depends(get_current_principal)],
+    principal: Annotated[Principal, Depends(get_current_principal)],
 ) -> ScopeScreenOut:
     """The compliance screen: subscriptions, participants, suggestions, audit."""
+    await require_deal_access(session, principal, deal_id)
     parsed = uuid.UUID(deal_id)
 
     subs = (

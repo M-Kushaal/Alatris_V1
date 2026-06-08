@@ -41,7 +41,7 @@ from alatris.services.audit import write_audit
 from alatris.views.onboarding import generate_onboarding_summary
 from alatris.views.refresh import DEAL_LINK_TYPE, refresh_views
 
-router = APIRouter(prefix="/v1", tags=["dashboards"])
+router = APIRouter(prefix="/v1", tags=["dashboards"], dependencies=[Depends(get_current_principal)])
 
 
 def _timing(response: Response, started: float) -> None:
@@ -79,11 +79,11 @@ async def get_pipeline_view(
     deal_id: str,
     response: Response,
     session: Annotated[AsyncSession, Depends(get_session)],
-    _principal: Annotated[Principal, Depends(get_current_principal)],
+    principal: Annotated[Principal, Depends(get_current_principal)],
 ) -> PipelineOut:
     """Buyer pipeline: derived status, silent flag, last contact, latest snippet."""
     started = time.perf_counter()
-    await require_deal_access(deal_id)
+    await require_deal_access(session, principal, deal_id)
     parsed = uuid.UUID(deal_id)
     await _ensure_views(session, parsed)
 
@@ -126,11 +126,11 @@ async def get_termsheet_matrix(
     deal_id: str,
     response: Response,
     session: Annotated[AsyncSession, Depends(get_session)],
-    _principal: Annotated[Principal, Depends(get_current_principal)],
+    principal: Annotated[Principal, Depends(get_current_principal)],
 ) -> TermsheetMatrixOut:
     """Comparison matrix: one term sheet per row, fields with low-conf flags."""
     started = time.perf_counter()
-    await require_deal_access(deal_id)
+    await require_deal_access(session, principal, deal_id)
     parsed = uuid.UUID(deal_id)
     await _ensure_views(session, parsed)
 
@@ -167,13 +167,13 @@ async def get_timeline_view(
     deal_id: str,
     response: Response,
     session: Annotated[AsyncSession, Depends(get_session)],
-    _principal: Annotated[Principal, Depends(get_current_principal)],
+    principal: Annotated[Principal, Depends(get_current_principal)],
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     cursor: Annotated[str | None, Query()] = None,
 ) -> TimelineOut:
     """Chronological item feed with coverage-gap markers; offset-paginated."""
     started = time.perf_counter()
-    await require_deal_access(deal_id)
+    await require_deal_access(session, principal, deal_id)
     parsed = uuid.UUID(deal_id)
     await _ensure_views(session, parsed)
 
@@ -289,10 +289,10 @@ def _merge_gaps(rows: list[TimelineRow], gaps: list[TimelineRow]) -> list[Timeli
 async def force_refresh_views(
     deal_id: str,
     session: Annotated[AsyncSession, Depends(get_session)],
-    _principal: Annotated[Principal, Depends(get_current_principal)],
+    principal: Annotated[Principal, Depends(get_current_principal)],
 ) -> dict[str, int]:
     """Force a full rebuild of this deal's views (operational / post-backfill)."""
-    await require_deal_access(deal_id)
+    await require_deal_access(session, principal, deal_id)
     await deal_service.get_deal(session, deal_id)  # 404 on unknown id
     return await refresh_views(session, uuid.UUID(deal_id))
 
@@ -313,14 +313,14 @@ def _iso(value: datetime | None) -> str:
 async def export_deal(
     deal_id: str,
     session: Annotated[AsyncSession, Depends(get_session)],
-    _principal: Annotated[Principal, Depends(get_current_principal)],
+    principal: Annotated[Principal, Depends(get_current_principal)],
 ) -> Response:
     """Export the deal as a zip of three CSVs (items index, term sheets, timeline).
 
     Index only — raw files are intentionally excluded (Phase 5 §2.5). Every
     export writes an audit row.
     """
-    await require_deal_access(deal_id)
+    await require_deal_access(session, principal, deal_id)
     deal = await deal_service.get_deal(session, deal_id)
     parsed = uuid.UUID(deal_id)
     await _ensure_views(session, parsed)
@@ -408,7 +408,7 @@ async def export_deal(
 async def get_deal_graph(
     deal_id: str,
     session: Annotated[AsyncSession, Depends(get_session)],
-    _principal: Annotated[Principal, Depends(get_current_principal)],
+    principal: Annotated[Principal, Depends(get_current_principal)],
 ) -> dict[str, object]:
     """Deal-scoped relationship subgraph (Cytoscape shape) from Neo4j.
 
@@ -417,7 +417,7 @@ async def get_deal_graph(
     """
     from alatris.intelligence.graph_sync import fetch_deal_graph
 
-    await require_deal_access(deal_id)
+    await require_deal_access(session, principal, deal_id)
     await deal_service.get_deal(session, deal_id)  # 404 on unknown id
     return fetch_deal_graph(deal_id)
 
@@ -426,10 +426,10 @@ async def get_deal_graph(
 async def get_onboarding_summary(
     deal_id: str,
     session: Annotated[AsyncSession, Depends(get_session)],
-    _principal: Annotated[Principal, Depends(get_current_principal)],
+    principal: Annotated[Principal, Depends(get_current_principal)],
 ) -> dict[str, object]:
     """The stored 'here's what we found' summary, or null if not generated yet."""
-    await require_deal_access(deal_id)
+    await require_deal_access(session, principal, deal_id)
     deal = await deal_service.get_deal(session, deal_id)
     entity = await session.get(Entity, uuid.UUID(deal.id))
     summary = (entity.entity_metadata or {}).get("onboarding_summary") if entity else None
@@ -440,10 +440,10 @@ async def get_onboarding_summary(
 async def regenerate_onboarding_summary(
     deal_id: str,
     session: Annotated[AsyncSession, Depends(get_session)],
-    _principal: Annotated[Principal, Depends(get_current_principal)],
+    principal: Annotated[Principal, Depends(get_current_principal)],
 ) -> dict[str, object]:
     """Regenerate the onboarding summary from the deal's current data."""
-    await require_deal_access(deal_id)
+    await require_deal_access(session, principal, deal_id)
     await deal_service.get_deal(session, deal_id)  # 404 on unknown id
     parsed = uuid.UUID(deal_id)
     await _ensure_views(session, parsed)
