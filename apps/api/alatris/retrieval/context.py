@@ -45,6 +45,7 @@ def assemble_context(
     chunks: list[RetrievedChunk],
     *,
     failed_items: int = 0,
+    extra_gaps: list[str] | None = None,
     token_budget: int = 12000,
 ) -> ContextAssembly:
     """Build context blocks, trim to the token budget, and derive gaps.
@@ -83,6 +84,8 @@ def assemble_context(
         )
     if failed_items:
         gaps.append(f"{failed_items} document(s) failed processing and are not searchable.")
+    if extra_gaps:
+        gaps.extend(extra_gaps)
     return ContextAssembly(
         blocks=blocks, has_primary=has_primary, has_secondary=has_secondary, gaps=gaps
     )

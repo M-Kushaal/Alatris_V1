@@ -98,6 +98,25 @@ class Settings(BaseSettings):
 
     # Security.
     jwt_secret: str = Field(default="change-me", validation_alias="JWT_SECRET")
+    # Fernet key(s) for connection-token encryption (Phase 4). Distinct from the
+    # JWT secret. Comma-separated for rotation: the first key encrypts, all keys
+    # can decrypt. Empty in dev (no real tokens are stored).
+    token_enc_key: str = Field(default="", validation_alias="TOKEN_ENC_KEY")
+    # Shared secret a Graph/Gmail change-notification carries (clientState).
+    webhook_client_state: str = Field(
+        default="dev-client-state", validation_alias="WEBHOOK_CLIENT_STATE"
+    )
+
+    # Scoping (Phase 4). Default policy for newly seen deal participants.
+    scoping_default_policy: Literal["auto_ingest", "suggest"] = Field(
+        default="suggest", validation_alias="SCOPING_DEFAULT_POLICY"
+    )
+
+    # Connector OAuth apps (optional; empty until a real tenant is configured).
+    msgraph_client_id: str = Field(default="", validation_alias="MSGRAPH_CLIENT_ID")
+    msgraph_client_secret: str = Field(default="", validation_alias="MSGRAPH_CLIENT_SECRET")
+    google_client_id: str = Field(default="", validation_alias="GOOGLE_CLIENT_ID")
+    google_client_secret: str = Field(default="", validation_alias="GOOGLE_CLIENT_SECRET")
 
     # Ingest / messaging.
     ingest_domain: str = Field(default="alatris.ai", validation_alias="INGEST_DOMAIN")

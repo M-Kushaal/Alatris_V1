@@ -27,6 +27,7 @@ postgres_data
 # Generated synthetic data (demo set / eval scratch)
 demo_set
 .demo_set_tmp
+.smoke
 
 # OS cruft
 .DS_Store

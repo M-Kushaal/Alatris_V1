@@ -18,6 +18,7 @@ from alatris.core.db import get_session
 from alatris.core.problems import ProblemException
 from alatris.intelligence.entity_context import build_facts_block, resolve_question_entities
 from alatris.models.chunk import Chunk
+from alatris.models.coverage_gap import CoverageGap
 from alatris.models.item import Item
 from alatris.models.links import ItemEntityLink
 from alatris.models.query_log import QueryLog
@@ -58,6 +59,31 @@ def _error_stream(detail: str) -> StreamingResponse:
         yield _sse({"type": "error", "problem": problem})
 
     return StreamingResponse(stream(), media_type="text/event-stream", headers=_SSE_HEADERS)
+
+
+async def _coverage_gap_notes(session: AsyncSession, deal_id: uuid.UUID) -> list[str]:
+    """Open coverage gaps rendered as known-gap sentences for the answer context."""
+    rows = (
+        (
+            await session.execute(
+                select(CoverageGap).where(
+                    CoverageGap.deal_id == deal_id, CoverageGap.resolved_at.is_(None)
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    notes: list[str] = []
+    for gap in rows:
+        ref = gap.ref or {}
+        subject = ref.get("subject", "an event")
+        when = ref.get("datetime", "an unknown date")
+        if gap.kind == "meeting_no_transcript":
+            notes.append(f"A meeting on {when} ('{subject}') has no transcript attached.")
+        else:
+            notes.append(f"A thread ('{subject}') on {when} went silent.")
+    return notes
 
 
 async def _failed_item_count(session: AsyncSession, deal_id: uuid.UUID) -> int:
@@ -106,7 +132,8 @@ async def query_deal(
         )
         reranked = rerank(payload.question, chunks)
         failed = await _failed_item_count(session, uuid.UUID(deal_id))
-        assembly = assemble_context(reranked, failed_items=failed)
+        gap_notes = await _coverage_gap_notes(session, uuid.UUID(deal_id))
+        assembly = assemble_context(reranked, failed_items=failed, extra_gaps=gap_notes)
         # Entity-aware facts: resolve mentioned entities and attach a 1-hop block.
         mentioned = await resolve_question_entities(session, payload.question)
         facts = await build_facts_block(session, mentioned, uuid.UUID(deal_id))

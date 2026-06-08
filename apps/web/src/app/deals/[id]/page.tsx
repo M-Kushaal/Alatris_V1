@@ -3,7 +3,7 @@
 import { use } from "react";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft, Database, MessageSquare, ShieldCheck } from "lucide-react";
+import { ArrowLeft, Database, Mailbox, MessageSquare, ShieldCheck } from "lucide-react";
 
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { StageBadge } from "@/components/stage-badge";
@@ -76,6 +76,13 @@ export default function DealDetailPage({
             </div>
             <div className="flex items-center gap-3">
               <SyncIndicator itemCount={deal.item_count} />
+              <Link
+                href={`/deals/${id}/scope`}
+                className="inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-2 text-sm font-medium text-foreground hover:bg-secondary"
+              >
+                <Mailbox className="h-4 w-4" />
+                Scope
+              </Link>
               <Link
                 href={`/deals/${id}/review`}
                 className="inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-2 text-sm font-medium text-foreground hover:bg-secondary"

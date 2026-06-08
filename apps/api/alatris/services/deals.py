@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from alatris.core.config import get_settings
 from alatris.core.problems import ProblemException
 from alatris.models.entity import Entity
+from alatris.models.ingest_address import IngestAddress
 from alatris.models.item import Item
 from alatris.models.links import ItemEntityLink
 from alatris.schemas.deal import DealCreate, DealOut
@@ -98,6 +99,9 @@ async def create_deal(session: AsyncSession, payload: DealCreate) -> DealOut:
         },
     )
     session.add(entity)
+    await session.flush()
+    # Register the inbound ingest address for webhook → deal resolution (Phase 4).
+    session.add(IngestAddress(deal_id=entity.id, address=ingest_address.lower()))
     await session.flush()
     await session.refresh(entity)
     return entity_to_deal_out(entity)

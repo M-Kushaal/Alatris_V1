@@ -20,6 +20,8 @@ from alatris.routers import health as health_router
 from alatris.routers import items as items_router
 from alatris.routers import query as query_router
 from alatris.routers import review as review_router
+from alatris.routers import scope as scope_router
+from alatris.routers import webhooks as webhooks_router
 
 
 async def http_exception_handler(_request: Request, exc: StarletteHTTPException) -> JSONResponse:
@@ -68,6 +70,8 @@ def create_app() -> FastAPI:
     app.include_router(items_router.router)
     app.include_router(query_router.router)
     app.include_router(review_router.router)
+    app.include_router(scope_router.router)
+    app.include_router(webhooks_router.router)
 
     return app
 

@@ -368,6 +368,79 @@ export async function getEntityItems(id: string): Promise<ItemOut[]> {
   return data.items;
 }
 
+// --- Scope / connectors (Phase 4) ------------------------------------------
+
+export interface Subscription {
+  id: string;
+  provider: string;
+  mailbox: string;
+  conversation_ref: string;
+  subscribed_via: string;
+  created_at: string;
+}
+
+export type ScopePolicy = "auto_ingest" | "suggest";
+
+export interface Participant {
+  id: string;
+  email_address: string;
+  policy: ScopePolicy;
+  source: string;
+  entity_id: string | null;
+}
+
+export interface ScopeSuggestion {
+  id: string;
+  provider: string;
+  reason: string;
+  preview: { sender?: string; subject?: string; date?: string | null };
+  status: string;
+  created_at: string;
+}
+
+export interface AuditEntry {
+  id: string;
+  actor: string;
+  action: string;
+  target_type: string;
+  target_id: string | null;
+  detail: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface ScopeScreen {
+  subscriptions: Subscription[];
+  participants: Participant[];
+  suggestions: ScopeSuggestion[];
+  audit: AuditEntry[];
+}
+
+export async function getScopeScreen(dealId: string): Promise<ScopeScreen> {
+  return request<ScopeScreen>(`/v1/deals/${encodeURIComponent(dealId)}/scope`);
+}
+
+export async function updateParticipantPolicy(
+  id: string,
+  policy: ScopePolicy
+): Promise<Participant> {
+  return request<Participant>(`/v1/participants/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify({ policy }),
+  });
+}
+
+export async function acceptScopeSuggestion(id: string): Promise<void> {
+  await request(`/v1/scope-suggestions/${encodeURIComponent(id)}/accept`, {
+    method: "POST",
+  });
+}
+
+export async function rejectScopeSuggestion(id: string): Promise<void> {
+  await request(`/v1/scope-suggestions/${encodeURIComponent(id)}/reject`, {
+    method: "POST",
+  });
+}
+
 // --- Query (SSE) -----------------------------------------------------------
 
 export type QueryIntent = "lookup" | "comparison" | "timeline" | "synthesis";
