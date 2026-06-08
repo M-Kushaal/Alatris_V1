@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -16,6 +18,7 @@ from alatris.core.problems import (
     problem_exception_handler,
     problem_response,
 )
+from alatris.core.vectors import DimensionMismatchError, verify_embedding_dim
 from alatris.routers import deals as deals_router
 from alatris.routers import health as health_router
 from alatris.routers import items as items_router
@@ -55,6 +58,17 @@ def create_app() -> FastAPI:
     # Fail fast at boot on a misconfigured real-mode gateway (no-op in mock):
     # missing provider key, mock embedding dim, or an empty route model id.
     validate_gateway_config(settings)
+    # Dimension guard: a live Qdrant collection whose vector size differs from
+    # EMBEDDING_DIM corrupts retrieval, so refuse to boot rather than fail deep in
+    # a search. A transient Qdrant outage at boot is not fatal — /readyz gates that.
+    try:
+        verify_embedding_dim(settings)
+    except DimensionMismatchError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - Qdrant unreachable at boot is non-fatal
+        logging.getLogger("alatris").warning(
+            "Could not verify Qdrant dimension at startup: %s", exc
+        )
     app = FastAPI(title="Alatris API", version="0.1.0")
 
     app.add_middleware(

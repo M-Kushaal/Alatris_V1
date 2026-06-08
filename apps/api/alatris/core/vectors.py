@@ -276,3 +276,69 @@ def reset_ref_vector_store() -> None:
     """Drop the cached refs store (tests)."""
     global _ref_store
     _ref_store = None
+
+
+# -- Connectivity + dimension guard (Workstream B) ----------------------------
+
+
+class DimensionMismatchError(RuntimeError):
+    """The live Qdrant collection's vector size does not match ``EMBEDDING_DIM``.
+
+    Serving searches against a mismatched collection silently corrupts retrieval,
+    so this is raised at startup to force a re-embed instead of failing mid-query.
+    """
+
+
+def _qdrant_client(settings: Any) -> Any:
+    from qdrant_client import QdrantClient
+
+    return QdrantClient(url=settings.qdrant_url, api_key=settings.qdrant_api_key or None)
+
+
+def qdrant_reachable(settings: Any | None = None) -> bool:
+    """True if Qdrant answers, or the backend is in-memory (nothing to reach)."""
+    settings = settings or get_settings()
+    if settings.vector_backend != "qdrant":
+        return True
+    try:
+        _qdrant_client(settings).get_collections()
+        return True
+    except Exception:
+        return False
+
+
+def qdrant_collection_dim(settings: Any | None = None) -> int | None:
+    """Return the live chunk-collection vector size, or ``None`` if absent.
+
+    Raises on a Qdrant connection failure (the caller decides how to treat that).
+    """
+    settings = settings or get_settings()
+    if settings.vector_backend != "qdrant":
+        return None
+    client = _qdrant_client(settings)
+    if not client.collection_exists(settings.qdrant_collection):
+        return None
+    info = client.get_collection(settings.qdrant_collection)
+    params = info.config.params.vectors
+    # Unnamed vectors → VectorParams(size=...); named → {name: VectorParams}.
+    if isinstance(params, dict):
+        return next((p.size for p in params.values()), None)
+    return getattr(params, "size", None)
+
+
+def verify_embedding_dim(settings: Any | None = None) -> None:
+    """Refuse to serve if the live collection dim differs from ``EMBEDDING_DIM``.
+
+    No-op for the in-memory backend or when the collection does not yet exist
+    (a re-embed will create it at the configured size).
+    """
+    settings = settings or get_settings()
+    if settings.vector_backend != "qdrant":
+        return
+    live = qdrant_collection_dim(settings)
+    if live is not None and live != settings.embedding_dim:
+        raise DimensionMismatchError(
+            f"Qdrant collection {settings.qdrant_collection!r} has vector size {live}, "
+            f"but EMBEDDING_DIM={settings.embedding_dim}. Re-embed required: run "
+            f"`uv run python scripts/reembed.py` (recreates the collection at the new size)."
+        )
