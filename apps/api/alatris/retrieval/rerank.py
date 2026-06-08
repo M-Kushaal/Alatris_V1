@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 
+from alatris.core.gateway import get_gateway
 from alatris.retrieval.retrieve import RetrievedChunk
 
 _TOKEN_RE = re.compile(r"[A-Za-z0-9]+")
@@ -36,11 +37,29 @@ def rerank(
     *,
     top_k: int = 8,
 ) -> list[RetrievedChunk]:
-    """Return the ``top_k`` chunks reordered by a blended relevance score."""
-    question_tokens = _tokens(question)
-    for chunk in chunks:
-        lexical = _lexical_overlap(question_tokens, chunk.text)
-        primary_bonus = _PRIMARY_BONUS if chunk.data_layer == "primary" else 0.0
-        chunk.score = _VECTOR_WEIGHT * chunk.score + _LEXICAL_WEIGHT * lexical + primary_bonus
-    chunks.sort(key=lambda chunk: chunk.score, reverse=True)
-    return chunks[:top_k]
+    """Return the ``top_k`` chunks reordered by a blended relevance score.
+
+    In paid/free mode the real reranker runs via the gateway ``rerank`` route; the
+    returned indices (best-first) reorder ``chunks`` and any not returned are
+    appended in their prior order.
+    """
+    if get_gateway().mode == "mock":
+        question_tokens = _tokens(question)
+        for chunk in chunks:
+            lexical = _lexical_overlap(question_tokens, chunk.text)
+            primary_bonus = _PRIMARY_BONUS if chunk.data_layer == "primary" else 0.0
+            chunk.score = _VECTOR_WEIGHT * chunk.score + _LEXICAL_WEIGHT * lexical + primary_bonus
+        chunks.sort(key=lambda chunk: chunk.score, reverse=True)
+        return chunks[:top_k]
+
+    order = get_gateway().rerank(question, [chunk.text for chunk in chunks], top_n=top_k)
+    seen: set[int] = set()
+    reordered: list[RetrievedChunk] = []
+    for index in order:
+        if 0 <= index < len(chunks) and index not in seen:
+            seen.add(index)
+            reordered.append(chunks[index])
+    for index, chunk in enumerate(chunks):
+        if index not in seen:
+            reordered.append(chunk)
+    return reordered[:top_k]

@@ -23,6 +23,9 @@ dependencies = [
     "beautifulsoup4",
     "extract-msg",
     "cryptography",
+    "openai>=1.40",
+    "google-genai>=0.3",
+    "tenacity>=8",
 ]
 
 [project.optional-dependencies]
@@ -76,6 +79,8 @@ module = [
     "extract_msg.*",
     "fpdf.*",
     "neo4j.*",
+    "openai.*",
+    "google.*",
 ]
 ignore_missing_imports = true
 

@@ -20,9 +20,11 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from alatris.core.gateway import Route, get_gateway
 from alatris.models.coverage_gap import CoverageGap
 from alatris.models.entity import Entity
 from alatris.models.views import ViewBuyerPipeline, ViewTermsheetMatrix, ViewTimeline
+from alatris.prompts.onboarding import ONBOARDING_SYSTEM
 
 
 def _teaser(rows: list[ViewTermsheetMatrix]) -> str | None:
@@ -37,6 +39,42 @@ def _teaser(rows: list[ViewTermsheetMatrix]) -> str | None:
         return f"{name} proposed {price}."
     parts = ", ".join(f"{name} {price}" for name, price in priced)
     return f"{len(priced)} term sheets received — {parts}."
+
+
+def _facts_prompt(
+    deal_name: str,
+    buyers: list[ViewBuyerPipeline],
+    termsheets: list[ViewTermsheetMatrix],
+    item_total: int,
+    comms: int,
+    silent: int,
+    gaps: list[CoverageGap],
+) -> str:
+    """Render the computed deal facts into a prompt for the answer route.
+
+    Term-sheet ``item_id``s are surfaced as ``[chunk:<id>]`` citation anchors so
+    the model can attribute value figures to a source; no ids are invented.
+    """
+    buyer_lines = [
+        f"- {b.buyer_name} (status={b.status}{', silent' if b.silent else ''})" for b in buyers
+    ] or ["- none identified"]
+    ts_lines = [
+        f"- {ts.buyer_name or 'A buyer'}: "
+        + (", ".join(f"{k}={v}" for k, v in (ts.fields or {}).items()) or "no extracted fields")
+        + f" [chunk:{ts.item_id}]"
+        for ts in termsheets
+    ] or ["- none received"]
+    gap_lines = [f"- {gap.kind}: {(gap.ref or {}).get('subject', 'an event')}" for gap in gaps] or [
+        "- none detected"
+    ]
+    return (
+        f"DEAL: {deal_name}\n"
+        f"COUNTS: {len(buyers)} buyers ({silent} silent), {len(termsheets)} term sheets, "
+        f"{item_total} items, {comms} communications.\n\n"
+        "BUYERS:\n" + "\n".join(buyer_lines) + "\n\n"
+        "TERM SHEETS:\n" + "\n".join(ts_lines) + "\n\n"
+        "GAPS:\n" + "\n".join(gap_lines)
+    )
 
 
 async def generate_onboarding_summary(session: AsyncSession, deal_id: uuid.UUID) -> dict[str, Any]:
@@ -88,11 +126,20 @@ async def generate_onboarding_summary(session: AsyncSession, deal_id: uuid.UUID)
     )
 
     silent = sum(1 for b in buyers if b.silent)
+    # Deterministic headline — the mock value AND the paid fallback (defensive on
+    # an empty model response). Tests assert this exact string in mock mode.
     headline = (
         f"Found {len(buyers)} buyer{'s' if len(buyers) != 1 else ''}, "
         f"{len(termsheets)} term sheet{'s' if len(termsheets) != 1 else ''}, "
         f"and {item_total} item{'s' if item_total != 1 else ''} for {deal.name}."
     )
+    if get_gateway().mode != "mock":
+        facts_prompt = _facts_prompt(deal.name, buyers, termsheets, item_total, comms, silent, gaps)
+        narrative = get_gateway().complete(Route.ANSWER, ONBOARDING_SYSTEM, facts_prompt).strip()
+        if narrative:
+            headline = narrative
+    # TODO: auto-generate this summary on backfill completion once a connector
+    # exists (follow-up; not implemented here).
     summary: dict[str, Any] = {
         "headline": headline,
         "buyers_count": len(buyers),

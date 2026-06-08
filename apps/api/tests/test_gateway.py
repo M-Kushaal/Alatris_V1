@@ -1,52 +1,53 @@
-"""Tests for the model gateway in mock mode."""
+"""Tests for the model gateway in mock mode (offline, no keys)."""
 
 from __future__ import annotations
 
-import pytest
+from alatris.core.config import get_settings
+from alatris.core.gateway import Gateway, Route, get_gateway
 
-from alatris.core.gateway import ROUTES, Gateway
+
+def test_get_gateway_is_mock_without_keys() -> None:
+    """In the test env (GATEWAY_MODE=mock) the gateway needs no provider keys."""
+    gw = get_gateway()
+    assert gw.mode == "mock"
 
 
-def test_mock_classify_is_deterministic() -> None:
-    """The classify route returns its canned payload, repeatably."""
+def test_complete_returns_deterministic_text() -> None:
+    """complete() returns a canned string per route (route accepts str or enum)."""
     gw = Gateway(mode="mock")
-    first = gw.complete("classify", [{"role": "user", "content": "hi"}])
-    second = gw.complete("classify", [{"role": "user", "content": "hi"}])
+    assert gw.complete("vision", "sys", "user") == "[mock vision]"
+    assert gw.complete(Route.ANSWER, "sys", "user") == "[mock answer]"
+
+
+def test_complete_json_returns_isolated_dict() -> None:
+    """complete_json() returns a canned dict; mutation does not leak."""
+    gw = Gateway(mode="mock")
+    first = gw.complete_json("classify", "sys", "user")
     assert first == {"item_type": "document", "sub_type": "term_sheet", "data_layer": "primary"}
-    assert first == second
+    first["item_type"] = "mutated"
+    assert gw.complete_json("classify", "sys", "user")["item_type"] == "document"
 
 
-def test_mock_answer_and_embed() -> None:
-    """answer and embed routes return their documented canned shapes."""
+def test_embed_is_deterministic_and_sized() -> None:
+    """embed() returns unit-norm vectors of the configured dimension, repeatably."""
     gw = Gateway(mode="mock")
-    assert gw.complete("answer", []) == {"text": "[mock answer]", "citations": []}
-    assert gw.complete("embed", []) == {"embedding": [0.0] * 8}
+    dim = get_settings().embedding_dim
+    [vec] = gw.embed(["apex capital term sheet"])
+    assert len(vec) == dim
+    assert gw.embed(["apex capital term sheet"]) == [vec]
+    assert gw.embed([]) == []
 
 
-def test_mock_responses_are_isolated_copies() -> None:
-    """Mutating a returned dict does not affect later calls."""
+def test_rerank_returns_indices_in_range() -> None:
+    """rerank() returns at most top_n valid indices (identity order in mock)."""
     gw = Gateway(mode="mock")
-    result = gw.complete("answer", [])
-    result["text"] = "mutated"
-    assert gw.complete("answer", [])["text"] == "[mock answer]"
+    order = gw.rerank("q", ["a", "b", "c"], top_n=2)
+    assert order == [0, 1]
+    assert gw.rerank("q", [], top_n=5) == []
 
 
-def test_all_routes_return_dicts_in_mock_mode() -> None:
-    """Every declared route yields a dict in mock mode (no network)."""
+async def test_stream_yields_tokens() -> None:
+    """stream() yields the canned answer as whitespace tokens in mock mode."""
     gw = Gateway(mode="mock")
-    for route in ROUTES:
-        assert isinstance(gw.complete(route, []), dict)
-
-
-def test_free_mode_not_implemented() -> None:
-    """free mode raises NotImplementedError in Phase 0."""
-    gw = Gateway(mode="free")
-    with pytest.raises(NotImplementedError):
-        gw.complete("classify", [])
-
-
-def test_paid_mode_not_implemented() -> None:
-    """paid mode raises NotImplementedError in Phase 0."""
-    gw = Gateway(mode="paid")
-    with pytest.raises(NotImplementedError):
-        gw.complete("classify", [])
+    chunks = [tok async for tok in gw.stream("answer", "sys", "user")]
+    assert "".join(chunks).strip() == "[mock answer]"

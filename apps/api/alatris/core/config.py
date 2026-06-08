@@ -70,6 +70,18 @@ class Settings(BaseSettings):
 
     # Model gateway.
     gateway_mode: str = Field(default="mock", validation_alias="GATEWAY_MODE")
+    # Real-model provider credentials (read in "paid"/"free" mode only). Empty in
+    # mock/CI so the suite never needs a key or the network.
+    openai_api_key: str | None = Field(default=None, validation_alias="OPENAI_API_KEY")
+    google_api_key: str | None = Field(default=None, validation_alias="GOOGLE_API_KEY")
+    deepseek_api_key: str | None = Field(default=None, validation_alias="DEEPSEEK_API_KEY")
+    # DeepSeek default host is China-hosted (dev/synthetic data ONLY); point at a
+    # Western no-training host for real client data. See the gateway spec.
+    deepseek_base_url: str = Field(
+        default="https://api.deepseek.com", validation_alias="DEEPSEEK_BASE_URL"
+    )
+    # Ceiling on concurrent in-flight model calls (token-bucket / semaphore).
+    llm_max_concurrency: int = Field(default=8, validation_alias="LLM_MAX_CONCURRENCY")
 
     # Ingestion. "worker" enqueues processing to Celery (prod); "inline" runs the
     # pipeline in the request session (dev / tests, no broker required).

@@ -19,6 +19,10 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from email.utils import getaddresses
+from typing import Any
+
+from alatris.core.gateway import Route, get_gateway
+from alatris.prompts.extract import EXTRACT_SYSTEM
 
 # Free-mail domains yield a person reference but never a company reference.
 FREE_MAIL_DOMAINS = frozenset(
@@ -209,6 +213,53 @@ def _body_refs(text: str, start: int) -> list[Reference]:
     return refs
 
 
+# Entity kinds the model may emit, mapped to our ``entity_type`` vocabulary.
+_KIND_TO_TYPE = {"person": "person", "company": "company"}
+
+
+def _model_body_refs(text: str, start: int) -> list[Reference]:
+    """Paid body pass: pull body references from the EXTRACT model route.
+
+    Produces the SAME ``Reference`` shape, dedup, and ``ref_index`` assignment as
+    the deterministic ``_body_refs`` stand-in (relationship is always ``mentions``
+    for the body pass; the header pass owns author/recipient).
+    """
+    refs: list[Reference] = []
+    index = start
+    seen: set[str] = set()
+
+    data: Any = get_gateway().complete_json(Route.EXTRACT, EXTRACT_SYSTEM, text)
+    entities = data.get("entities", []) if isinstance(data, dict) else []
+    if not isinstance(entities, list):
+        return refs
+
+    for entity in entities:
+        if not isinstance(entity, dict):
+            continue
+        name = _clean_name(str(entity.get("name") or "").strip())
+        key = name.lower()
+        if not name or key in seen or len(name) < 2:
+            continue
+        kind = str(entity.get("kind") or "").strip().lower()
+        entity_type = _KIND_TO_TYPE.get(kind) or ("company" if _is_company(name) else "person")
+        quote = str(entity.get("context_quote") or "").strip()[:240]
+        seen.add(key)
+        refs.append(
+            Reference(
+                ref_index=index,
+                raw_text=name,
+                inferred_name=name,
+                entity_type=entity_type,
+                relationship="mentions",
+                attributes={},
+                quote_context=quote,
+            )
+        )
+        index += 1
+
+    return refs
+
+
 def extract_references(
     *,
     item_type: str,
@@ -218,8 +269,12 @@ def extract_references(
     """Extract all entity references from an item (header pass + body pass)."""
     refs: list[Reference] = []
     if item_type == "email" and email_meta:
+        # Header pass is deterministic in both modes (zero model calls).
         refs.extend(_header_refs(email_meta, start=0))
-    refs.extend(_body_refs(text, start=len(refs)))
+    if get_gateway().mode == "mock":
+        refs.extend(_body_refs(text, start=len(refs)))
+    else:
+        refs.extend(_model_body_refs(text, start=len(refs)))
     # Re-index densely so ref_index is stable and contiguous.
     for position, ref in enumerate(refs):
         ref.ref_index = position

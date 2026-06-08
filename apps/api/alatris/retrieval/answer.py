@@ -78,6 +78,38 @@ def compose_answer(
     return "\n".join(lines), cited
 
 
+def build_answer_prompt(
+    question: str, assembly: ContextAssembly, intent: Intent, facts: str | None = None
+) -> str:
+    """Render retrieved context as a model-friendly prompt for the answer route.
+
+    One line per context block, tagged with its chunk id and data layer, followed by
+    any known facts, the gaps, and finally the question. This is the paid-mode seam
+    that feeds :meth:`Gateway.stream`; mock mode keeps using :func:`compose_answer`.
+    """
+    lines: list[str] = []
+    if facts:
+        lines.append(f"Known facts: {facts}")
+
+    lines.append(f"Intent: {intent}")
+    lines.append("Context blocks:")
+    if assembly.blocks:
+        for block in assembly.blocks:
+            tag = "primary" if block.data_layer == "primary" else "secondary"
+            text = re.sub(r"\s+", " ", block.text).strip()
+            lines.append(f"[chunk:{block.chunk_id}] (data_layer={tag}) {block.label}: {text}")
+    else:
+        lines.append("(no context blocks matched)")
+
+    if assembly.gaps:
+        lines.append("Known gaps:")
+        for gap in assembly.gaps:
+            lines.append(f"- {gap}")
+
+    lines.append(f"Question: {question}")
+    return "\n".join(lines)
+
+
 def citation_event(block: ContextBlock) -> dict[str, str]:
     """Build the SSE citation payload for a cited block."""
     return {

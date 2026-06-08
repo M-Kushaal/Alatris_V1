@@ -17,6 +17,7 @@ import math
 import re
 
 from alatris.core.config import get_settings
+from alatris.core.gateway import get_gateway
 
 _TOKEN_RE = re.compile(r"[A-Za-z0-9]+")
 
@@ -27,20 +28,32 @@ def _hash_bucket(token: str, dim: int) -> int:
 
 
 def embed_text(text: str, dim: int | None = None) -> list[float]:
-    """Return a unit-norm hash embedding of ``text``."""
-    dimension = dim if dim is not None else get_settings().embedding_dim
-    vector = [0.0] * dimension
-    for token in _TOKEN_RE.findall(text.lower()):
-        vector[_hash_bucket(token, dimension)] += 1.0
-    norm = math.sqrt(sum(v * v for v in vector))
-    if norm == 0.0:
-        # Empty/symbol-only text: a fixed, valid unit vector (avoid zero norm).
-        vector[0] = 1.0
-        return vector
-    return [v / norm for v in vector]
+    """Return a unit-norm hash embedding of ``text``.
+
+    In paid/free mode the real provider runs via the gateway ``embed`` route and
+    ``dim`` is ignored (the gateway uses ``settings.embedding_dim``).
+    """
+    if get_gateway().mode == "mock":
+        dimension = dim if dim is not None else get_settings().embedding_dim
+        vector = [0.0] * dimension
+        for token in _TOKEN_RE.findall(text.lower()):
+            vector[_hash_bucket(token, dimension)] += 1.0
+        norm = math.sqrt(sum(v * v for v in vector))
+        if norm == 0.0:
+            # Empty/symbol-only text: a fixed, valid unit vector (avoid zero norm).
+            vector[0] = 1.0
+            return vector
+        return [v / norm for v in vector]
+    return get_gateway().embed([text])[0]
 
 
 def embed_texts(texts: list[str], dim: int | None = None) -> list[list[float]]:
-    """Embed a batch of texts. Order is preserved."""
-    dimension = dim if dim is not None else get_settings().embedding_dim
-    return [embed_text(text, dimension) for text in texts]
+    """Embed a batch of texts. Order is preserved.
+
+    In paid/free mode the real provider runs via the gateway ``embed`` route and
+    ``dim`` is ignored (the gateway uses ``settings.embedding_dim``).
+    """
+    if get_gateway().mode == "mock":
+        dimension = dim if dim is not None else get_settings().embedding_dim
+        return [embed_text(text, dimension) for text in texts]
+    return get_gateway().embed(texts)

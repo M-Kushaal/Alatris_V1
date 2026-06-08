@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 import uuid
 from collections.abc import AsyncIterator
@@ -14,7 +15,8 @@ from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from alatris.core.auth import Principal, get_current_principal, require_deal_access
-from alatris.core.db import get_session
+from alatris.core.db import get_session, get_sessionmaker
+from alatris.core.gateway import Route, get_gateway
 from alatris.core.problems import ProblemException
 from alatris.intelligence.entity_context import build_facts_block, resolve_question_entities
 from alatris.models.chunk import Chunk
@@ -22,9 +24,16 @@ from alatris.models.coverage_gap import CoverageGap
 from alatris.models.item import Item
 from alatris.models.links import ItemEntityLink
 from alatris.models.query_log import QueryLog
-from alatris.retrieval.answer import TOKEN_RE, citation_event, compose_answer, validate_answer
-from alatris.retrieval.context import assemble_context
-from alatris.retrieval.intent import classify_intent
+from alatris.prompts.answer import ANSWER_SYSTEM
+from alatris.retrieval.answer import (
+    TOKEN_RE,
+    build_answer_prompt,
+    citation_event,
+    compose_answer,
+    validate_answer,
+)
+from alatris.retrieval.context import ContextAssembly, ContextBlock, assemble_context
+from alatris.retrieval.intent import Intent, classify_intent
 from alatris.retrieval.rerank import rerank
 from alatris.retrieval.retrieve import hybrid_retrieve
 from alatris.schemas.query import ChunkOut, QueryRequest
@@ -33,6 +42,8 @@ from alatris.services import deals as deal_service
 router = APIRouter(prefix="/v1", tags=["query"])
 
 DEAL_LINK_TYPE = "belongs_to_deal"
+
+_CITATION_RE = re.compile(r"\[chunk:([0-9a-fA-F-]+)\]")
 
 
 _SSE_HEADERS = {
@@ -139,6 +150,9 @@ async def query_deal(
         facts = await build_facts_block(session, mentioned, uuid.UUID(deal_id))
         retrieval_ms = int((time.perf_counter() - started) * 1000)
 
+        if get_gateway().mode != "mock":
+            return _paid_stream(deal_id, payload, intent, assembly, facts, retrieval_ms, started)
+
         text, cited = compose_answer(payload.question, assembly, intent, facts=facts)
         metrics = validate_answer(text, {b.chunk_id for b in assembly.blocks})
         latency_ms = int((time.perf_counter() - started) * 1000)
@@ -177,6 +191,103 @@ async def query_deal(
         for block in cited:
             yield _sse(citation_event(block))
         yield _sse(done)
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers=_SSE_HEADERS,
+    )
+
+
+async def _log_query_best_effort(
+    deal_id: str,
+    question: str,
+    intent: Intent,
+    *,
+    latency_ms: int,
+    first_token_ms: int,
+    retrieval_ms: int,
+    metrics: dict[str, int],
+) -> None:
+    """Write a QueryLog row in its own session; never raises into the stream."""
+    try:
+        async with get_sessionmaker()() as log_session:
+            log_session.add(
+                QueryLog(
+                    deal_id=uuid.UUID(deal_id),
+                    question=question,
+                    intent=intent,
+                    latency_ms=latency_ms,
+                    first_token_ms=first_token_ms,
+                    retrieval_ms=retrieval_ms,
+                    uncited_claims=metrics["uncited_claims"],
+                    invalid_citations=metrics["invalid_citations"],
+                )
+            )
+            await log_session.commit()
+    except Exception:  # pragma: no cover - logging must never break the stream
+        pass
+
+
+def _paid_stream(
+    deal_id: str,
+    payload: QueryRequest,
+    intent: Intent,
+    assembly: ContextAssembly,
+    facts: str | None,
+    retrieval_ms: int,
+    started: float,
+) -> StreamingResponse:
+    """Paid mode: stream the answer route live, then emit citations + done.
+
+    DB work is already done; the generator only does the model stream and a
+    best-effort QueryLog write in a fresh session.
+    """
+    prompt = build_answer_prompt(payload.question, assembly, intent, facts)
+    blocks_by_id: dict[str, ContextBlock] = {b.chunk_id: b for b in assembly.blocks}
+
+    async def event_stream() -> AsyncIterator[str]:
+        yield _sse({"type": "intent", "intent": intent})
+
+        accumulated = ""
+        first_token_ms = retrieval_ms
+        seen_token = False
+        async for delta in get_gateway().stream(Route.ANSWER, ANSWER_SYSTEM, prompt):
+            if not delta:
+                continue
+            if not seen_token:
+                first_token_ms = int((time.perf_counter() - started) * 1000)
+                seen_token = True
+            accumulated += delta
+            yield _sse({"type": "token", "text": delta})
+
+        emitted: set[str] = set()
+        for cid in _CITATION_RE.findall(accumulated):
+            if cid in blocks_by_id and cid not in emitted:
+                emitted.add(cid)
+                yield _sse(citation_event(blocks_by_id[cid]))
+
+        metrics = validate_answer(accumulated, set(blocks_by_id))
+        latency_ms = int((time.perf_counter() - started) * 1000)
+        done = {
+            "type": "done",
+            "retrieval_ms": retrieval_ms,
+            "first_token_ms": first_token_ms,
+            "latency_ms": latency_ms,
+            "sources": len(emitted),
+            **metrics,
+        }
+        yield _sse(done)
+
+        await _log_query_best_effort(
+            deal_id,
+            payload.question,
+            intent,
+            latency_ms=latency_ms,
+            first_token_ms=first_token_ms,
+            retrieval_ms=retrieval_ms,
+            metrics=metrics,
+        )
 
     return StreamingResponse(
         event_stream(),

@@ -18,9 +18,13 @@ from typing import Any, Literal
 
 from alatris.core.gateway import Gateway, get_gateway
 from alatris.pipeline.detect import Detection, looks_like_transcript
+from alatris.prompts.vision import VISION_SYSTEM
 
 ExtractionMethod = Literal["parser", "vision", "failed"]
 _MIN_CHARS_PER_PAGE = 200
+# Vision instruction. Real OCR needs the page image passed as multimodal input
+# (a follow-up: render pages via pymupdf); mock returns a placeholder string.
+_VISION_USER = "Transcribe all text from this scanned document page."
 
 
 @dataclass(frozen=True)
@@ -133,9 +137,8 @@ def _extract_pdf(data: bytes, gateway: Gateway) -> Extraction:
     text = "\n\n".join(pages).strip()
     page_count = max(len(pages), 1)
     if len(text) / page_count < _MIN_CHARS_PER_PAGE:
-        # Scanned / image PDF: vision fallback (mock in dev).
-        result = gateway.complete("vision", [{"role": "user", "content": "extract"}])
-        vtext = str(result.get("text", "")).strip()
+        # Scanned / image PDF: vision fallback (mock in dev, real model in paid).
+        vtext = gateway.complete("vision", VISION_SYSTEM, _VISION_USER).strip()
         if vtext:
             return Extraction(text=vtext, method="vision", metadata={"page_count": page_count})
         return Extraction(text="", method="failed", metadata={"page_count": page_count})
@@ -239,8 +242,7 @@ def extract_text(
         if fmt == "txt":
             return _extract_txt(data)
         if fmt == "image":
-            result = gw.complete("vision", [{"role": "user", "content": "extract"}])
-            vtext = str(result.get("text", "")).strip()
+            vtext = gw.complete("vision", VISION_SYSTEM, _VISION_USER).strip()
             return Extraction(text=vtext, method="vision" if vtext else "failed")
     except Exception:
         return Extraction(text="", method="failed")

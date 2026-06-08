@@ -18,16 +18,19 @@ from __future__ import annotations
 import math
 import uuid
 from dataclasses import dataclass, field
+from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from alatris.core.gateway import Route, get_gateway
 from alatris.core.vectors import VectorPoint, VectorStore, get_ref_vector_store
 from alatris.intelligence.extract_refs import Reference
 from alatris.models.alias import EntityAlias
 from alatris.models.entity import Entity
 from alatris.models.links import ItemEntityLink
-from alatris.pipeline.embed import embed_text
+from alatris.pipeline.embed import embed_text, embed_texts
+from alatris.prompts.resolve import RESOLVE_SYSTEM
 
 # Confidence thresholds (config-overridable later; defaults fixed by the spec).
 AUTO_THRESHOLD = 0.85
@@ -98,6 +101,63 @@ def score_match(
     return 0.2, "no name overlap"
 
 
+def _resolve_paid(
+    ref: Reference,
+    candidates: list[Entity],
+    alias_map: dict[uuid.UUID, list[EntityAlias]],
+) -> tuple[float, Entity | None, str]:
+    """Adjudicate ``ref`` against the shortlisted ``candidates`` via the model.
+
+    ``score_match`` (in :func:`_candidate_entities`) already produced the
+    embedding/alias shortlist; the model only picks among those candidates and
+    returns ``{entity_id, confidence}``. The result is mapped into the SAME
+    ``(confidence, entity, reason)`` tuple the deterministic loop produces, so the
+    downstream confidence-routing thresholds are untouched. Defensive on missing
+    keys; falls back to "no candidates" when nothing usable comes back.
+    """
+    if not candidates:
+        return (0.0, None, "no candidates")
+
+    by_id = {str(c.id): c for c in candidates}
+    lines: list[str] = []
+    for candidate in candidates:
+        aliases = alias_map.get(candidate.id, [])
+        alias_text = ", ".join(a.alias_text for a in aliases) or "(none)"
+        lines.append(
+            f"- id={candidate.id} | type={candidate.entity_type} | "
+            f"name={candidate.name} | aliases: {alias_text}"
+        )
+    ref_email = ref.attributes.get("email") or "(none)"
+    ref_domain = ref.attributes.get("domain") or ref.attributes.get("company") or "(none)"
+    prompt = (
+        "REFERENCE:\n"
+        f"name: {ref.inferred_name}\n"
+        f"raw_text: {ref.raw_text}\n"
+        f"type: {ref.entity_type}\n"
+        f"email: {ref_email}\n"
+        f"domain: {ref_domain}\n"
+        f"context: {ref.quote_context}\n\n"
+        "CANDIDATE ENTITIES:\n" + "\n".join(lines)
+    )
+
+    data: Any = get_gateway().complete_json(Route.RESOLVE, RESOLVE_SYSTEM, prompt)
+    if not isinstance(data, dict):
+        return (0.0, None, "no candidates")
+
+    entity_id = data.get("entity_id")
+    matched = by_id.get(str(entity_id)) if entity_id is not None else None
+    if matched is None:
+        return (0.0, None, "model: no confident match")
+
+    try:
+        confidence = float(data.get("confidence", 0.0))
+    except (TypeError, ValueError):
+        confidence = 0.0
+    confidence = max(0.0, min(1.0, confidence))
+    reason = str(data.get("reason") or "model resolution")
+    return (confidence, matched, reason)
+
+
 async def _aliases_for(
     session: AsyncSession, entity_ids: list[uuid.UUID]
 ) -> dict[uuid.UUID, list[EntityAlias]]:
@@ -144,10 +204,16 @@ async def _candidate_entities(session: AsyncSession, ref: Reference) -> list[Ent
 
     ref_vec = embed_text(ref.embed_text())
     aliases = await _aliases_for(session, [e.id for e in entities])
+    # Batch the per-entity profile embeddings into one call (mock yields the same
+    # vectors as a per-entity loop; paid collapses N+1 round-trips to two).
+    profiles = [
+        entity.name + " " + " ".join(a.alias_text for a in aliases.get(entity.id, []))
+        for entity in entities
+    ]
+    profile_vecs = embed_texts(profiles)
     scored: list[tuple[float, Entity]] = []
-    for entity in entities:
-        profile = entity.name + " " + " ".join(a.alias_text for a in aliases.get(entity.id, []))
-        sim = _cosine(ref_vec, embed_text(profile))
+    for entity, profile_vec in zip(entities, profile_vecs, strict=True):
+        sim = _cosine(ref_vec, profile_vec)
         boost = 1.0 if entity.id in alias_hits else 0.0
         scored.append((sim + boost, entity))
     scored.sort(key=lambda pair: pair[0], reverse=True)
@@ -276,16 +342,21 @@ async def resolve_item_references(
         candidates = await _candidate_entities(session, ref)
         alias_map = await _aliases_for(session, [c.id for c in candidates])
         best: tuple[float, Entity | None, str] = (0.0, None, "no candidates")
-        for candidate in candidates:
-            conf, reason = score_match(
-                name=ref.inferred_name,
-                email=ref.attributes.get("email"),
-                domain=ref.attributes.get("domain"),
-                entity=candidate,
-                aliases=alias_map.get(candidate.id, []),
-            )
-            if conf > best[0]:
-                best = (conf, candidate, reason)
+        if get_gateway().mode == "mock":
+            for candidate in candidates:
+                conf, reason = score_match(
+                    name=ref.inferred_name,
+                    email=ref.attributes.get("email"),
+                    domain=ref.attributes.get("domain"),
+                    entity=candidate,
+                    aliases=alias_map.get(candidate.id, []),
+                )
+                if conf > best[0]:
+                    best = (conf, candidate, reason)
+        else:
+            # Paid: score_match-built shortlist (in _candidate_entities) is
+            # adjudicated by the model; result maps into the same routing tuple.
+            best = _resolve_paid(ref, candidates, alias_map)
 
         confidence, matched, _reason = best
 

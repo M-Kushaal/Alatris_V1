@@ -12,6 +12,10 @@ so the UI can render a consistent matrix and show "—" for anything missing.
 from __future__ import annotations
 
 import re
+from typing import Any
+
+from alatris.core.gateway import Route, get_gateway
+from alatris.prompts.structured import STRUCTURED_SYSTEM
 
 # Canonical field order the UI relies on for the comparison matrix.
 TERM_SHEET_FIELDS: tuple[tuple[str, str], ...] = (
@@ -199,8 +203,8 @@ def _source_quote(text: str, value: str) -> str | None:
     return None
 
 
-def extract_term_sheet(text: str) -> dict[str, dict[str, object]]:
-    """Parse term-sheet fields with provenance per the LLD schema.
+def _extract_term_sheet_mock(text: str) -> dict[str, dict[str, object]]:
+    """Deterministic regex parser (the mock implementation).
 
     Each found field → ``{value, source_quote, confidence, flagged}`` where
     ``flagged`` is True when confidence < 0.8 (rendered, never silently dropped).
@@ -218,3 +222,66 @@ def extract_term_sheet(text: str) -> dict[str, dict[str, object]]:
             "flagged": confidence < _FLAG_THRESHOLD,
         }
     return result
+
+
+def _coerce_confidence(raw: Any) -> float:
+    """Coerce a model per-field confidence to a float in ``[0, 1]``.
+
+    Defaults to ``0.0`` for missing/invalid values so the field is flagged for
+    verification rather than silently trusted.
+    """
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return 0.0
+    value = float(raw)
+    if value < 0.0:
+        return 0.0
+    if value > 1.0:
+        return 1.0
+    return value
+
+
+def _extract_term_sheet_paid(text: str) -> dict[str, dict[str, object]]:
+    """Term-sheet extraction backed by the gateway ``structured`` route.
+
+    Builds the same per-field ``{value, source_quote, confidence, flagged}``
+    structure as the mock parser, but uses the model's real per-field confidence
+    (and ``flagged = confidence < 0.8``) in place of the hardcoded table.
+    """
+    data = get_gateway().complete_json(Route.STRUCTURED, STRUCTURED_SYSTEM, text)
+    fields = data.get("fields") if isinstance(data, dict) else None
+    if not isinstance(fields, dict):
+        return {}
+
+    result: dict[str, dict[str, object]] = {}
+    for field, _label in TERM_SHEET_FIELDS:
+        spec = fields.get(field)
+        if not isinstance(spec, dict):
+            continue
+        raw_value = spec.get("value")
+        if raw_value is None or raw_value == "":
+            continue
+        value = raw_value if isinstance(raw_value, str) else str(raw_value)
+        source_quote = spec.get("source_quote")
+        if not isinstance(source_quote, str):
+            source_quote = None
+        confidence = _coerce_confidence(spec.get("confidence"))
+        result[field] = {
+            "value": value,
+            "source_quote": source_quote,
+            "confidence": confidence,
+            "flagged": confidence < _FLAG_THRESHOLD,
+        }
+    return result
+
+
+def extract_term_sheet(text: str) -> dict[str, dict[str, object]]:
+    """Parse term-sheet fields with provenance per the LLD schema.
+
+    Each found field → ``{value, source_quote, confidence, flagged}`` where
+    ``flagged`` is True when confidence < 0.8 (rendered, never silently dropped).
+    Mock mode uses the deterministic regex parser; paid/free mode uses the
+    gateway ``structured`` route with the model's real per-field confidence.
+    """
+    if get_gateway().mode == "mock":
+        return _extract_term_sheet_mock(text)
+    return _extract_term_sheet_paid(text)
