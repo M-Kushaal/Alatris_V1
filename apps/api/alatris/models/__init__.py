@@ -23,6 +23,7 @@ from alatris.models.query_log import QueryLog
 from alatris.models.subscription import ConversationSubscription
 from alatris.models.suggestion import ScopeSuggestion
 from alatris.models.sync_state import SyncState
+from alatris.models.views import ViewBuyerPipeline, ViewTermsheetMatrix, ViewTimeline
 
 __all__ = [
     "Base",
@@ -44,4 +45,7 @@ __all__ = [
     "CoverageGap",
     "IngestAddress",
     "MetricDaily",
+    "ViewBuyerPipeline",
+    "ViewTermsheetMatrix",
+    "ViewTimeline",
 ]

@@ -3,12 +3,24 @@
 import { use } from "react";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft, Database, Mailbox, MessageSquare, ShieldCheck } from "lucide-react";
+import {
+  ArrowLeft,
+  CalendarClock,
+  Database,
+  Mailbox,
+  MessageSquare,
+  Network,
+  ShieldCheck,
+  Table2,
+  Users,
+} from "lucide-react";
 
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { StageBadge } from "@/components/stage-badge";
 import { SyncIndicator } from "@/components/sync-indicator";
 import { DealOverview } from "@/components/deal-overview";
+import { OnboardingSummaryCard } from "@/components/onboarding-summary-card";
+import { PipelineMiniSummary } from "@/components/pipeline-mini-summary";
 import { TermSheetMatrix } from "@/components/term-sheet-matrix";
 import {
   ItemTypeBadge,
@@ -107,8 +119,30 @@ export default function DealDetailPage({
             </div>
           </div>
 
+          <nav className="flex flex-wrap items-center gap-1 rounded-lg border border-border bg-card p-1">
+            {[
+              { href: `/deals/${id}/pipeline`, label: "Pipeline", icon: Users },
+              { href: `/deals/${id}/termsheets`, label: "Term sheets", icon: Table2 },
+              { href: `/deals/${id}/timeline`, label: "Timeline", icon: CalendarClock },
+              { href: `/deals/${id}/graph`, label: "Graph", icon: Network },
+            ].map((tab) => (
+              <Link
+                key={tab.href}
+                href={tab.href}
+                className="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-purple"
+              >
+                <tab.icon className="h-4 w-4" />
+                {tab.label}
+              </Link>
+            ))}
+          </nav>
+
           <div className="animate-rise-in flex flex-col gap-6">
+          <OnboardingSummaryCard dealId={id} />
+
           <DealOverview items={items} />
+
+          <PipelineMiniSummary dealId={id} />
 
           <TermSheetMatrix items={items} />
 

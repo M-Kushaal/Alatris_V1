@@ -50,6 +50,23 @@ BUYER_IN_CYPHER = (
 
 COUNT_NODES_CYPHER = "MATCH (e:Entity) RETURN count(e) AS n"
 
+# Deal-scoped subgraph: the deal node plus entities within two hops (buyer
+# companies at one hop, their people at two), trimmed by CO_OCCURS weight.
+DEAL_NODES_CYPHER = (
+    "MATCH (d:Entity {pg_id: $deal_id}) "
+    "MATCH (d)-[*1..2]-(n:Entity) "
+    "RETURN DISTINCT n.pg_id AS pg_id, n.name AS name, n.type AS type "
+    "LIMIT $max_nodes"
+)
+DEAL_EDGES_CYPHER = (
+    "MATCH (d:Entity {pg_id: $deal_id}) "
+    "MATCH (d)-[*0..2]-(a:Entity)-[r]-(b:Entity) "
+    "WHERE a.pg_id < b.pg_id "
+    "RETURN DISTINCT a.pg_id AS source, b.pg_id AS target, type(r) AS kind, "
+    "coalesce(r.weight, 1) AS weight "
+    "ORDER BY weight DESC LIMIT $max_edges"
+)
+
 
 class CypherRunner(Protocol):
     """Anything that can run a Cypher statement (a Neo4j session or a fake)."""
@@ -169,6 +186,61 @@ async def rebuild_graph(session: AsyncSession) -> int:
         except Exception:
             continue
     return synced
+
+
+def fetch_deal_graph(deal_id: str, *, max_nodes: int = 150, max_edges: int = 400) -> dict[str, Any]:
+    """Return a deal-scoped subgraph in Cytoscape shape from Neo4j.
+
+    Returns a degraded payload (``available=False``, empty lists) when Neo4j is
+    disabled or unreachable, so the relationship view can show a clear degraded
+    state while nothing else breaks (Phase 5 §2.4).
+    """
+    degraded: dict[str, Any] = {
+        "available": False,
+        "nodes": [],
+        "edges": [],
+        "node_count": 0,
+        "edge_count": 0,
+        "truncated": False,
+    }
+    graph = _connect()
+    if graph is None:
+        return degraded
+    try:  # pragma: no cover - requires a live Neo4j ('intelligence' profile)
+        node_rows = list(
+            graph._runner.run(DEAL_NODES_CYPHER, {"deal_id": deal_id, "max_nodes": max_nodes})
+        )
+        edge_rows = list(
+            graph._runner.run(DEAL_EDGES_CYPHER, {"deal_id": deal_id, "max_edges": max_edges})
+        )
+        node_ids = {row["pg_id"] for row in node_rows}
+        nodes = [
+            {"data": {"id": row["pg_id"], "label": row["name"], "type": row["type"]}}
+            for row in node_rows
+        ]
+        edges = [
+            {
+                "data": {
+                    "id": f"{row['source']}-{row['target']}-{row['kind']}",
+                    "source": row["source"],
+                    "target": row["target"],
+                    "kind": row["kind"],
+                    "weight": row["weight"],
+                }
+            }
+            for row in edge_rows
+            if row["source"] in node_ids and row["target"] in node_ids
+        ]
+        return {
+            "available": True,
+            "nodes": nodes,
+            "edges": edges,
+            "node_count": len(nodes),
+            "edge_count": len(edges),
+            "truncated": len(node_rows) >= max_nodes or len(edge_rows) >= max_edges,
+        }
+    except Exception:
+        return degraded
 
 
 def _main() -> None:  # pragma: no cover - operational entry point

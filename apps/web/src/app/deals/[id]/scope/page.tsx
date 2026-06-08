@@ -1,6 +1,6 @@
 "use client";
 
-import { use } from "react";
+import { use, useState } from "react";
 import Link from "next/link";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Check, Mailbox, ShieldCheck, Users, X } from "lucide-react";
@@ -29,6 +29,7 @@ export default function ScopePage({
 }) {
   const { id } = use(params);
   const queryClient = useQueryClient();
+  const [actionFilter, setActionFilter] = useState<string>("all");
 
   const { data, isLoading } = useQuery({
     queryKey: ["scope", id],
@@ -209,16 +210,34 @@ export default function ScopePage({
 
           {/* Audit log */}
           <section className="flex flex-col gap-3">
-            <h3 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
-              Audit log
-            </h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">
+                Audit log
+              </h3>
+              {data.audit.length > 0 ? (
+                <select
+                  value={actionFilter}
+                  onChange={(e) => setActionFilter(e.target.value)}
+                  className="rounded-md border border-border bg-card px-2 py-1 text-xs text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-purple"
+                >
+                  <option value="all">All actions</option>
+                  {Array.from(new Set(data.audit.map((a) => a.action))).map((action) => (
+                    <option key={action} value={action}>
+                      {action.replace(/_/g, " ")}
+                    </option>
+                  ))}
+                </select>
+              ) : null}
+            </div>
             {data.audit.length === 0 ? (
               <div className="rounded-xl border border-dashed border-border bg-card p-6 text-center text-sm text-muted-foreground">
                 No scope activity yet.
               </div>
             ) : (
               <div className="flex flex-col divide-y divide-border rounded-xl border border-border bg-card">
-                {data.audit.map((entry) => (
+                {data.audit
+                  .filter((entry) => actionFilter === "all" || entry.action === actionFilter)
+                  .map((entry) => (
                   <div key={entry.id} className="flex items-center justify-between gap-3 px-3 py-2">
                     <span className="text-sm text-foreground">
                       <span className="font-medium">{entry.actor}</span>{" "}

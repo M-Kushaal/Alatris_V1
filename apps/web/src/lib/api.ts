@@ -441,6 +441,155 @@ export async function rejectScopeSuggestion(id: string): Promise<void> {
   });
 }
 
+// --- Dashboards (Phase 5) --------------------------------------------------
+
+export type PipelineStatus =
+  | "approached"
+  | "nda_signed"
+  | "cim_sent"
+  | "ioi_received"
+  | "term_sheet_received"
+  | "declined";
+
+export interface BuyerPipelineRow {
+  buyer_entity_id: string | null;
+  buyer_name: string;
+  status: PipelineStatus;
+  silent: boolean;
+  silent_days: number;
+  last_contact_at: string | null;
+  latest_item_id: string | null;
+  latest_snippet: string | null;
+  items_count: number;
+}
+
+export interface PipelineView {
+  rows: BuyerPipelineRow[];
+  counts_by_status: Record<string, number>;
+}
+
+export interface TermsheetColumn {
+  key: string;
+  label: string;
+}
+
+export interface TermsheetRow {
+  item_id: string;
+  buyer_name: string | null;
+  fields: Record<string, string | null>;
+  sources: Record<string, string>;
+  flagged_fields: string[];
+  item_ts: string | null;
+}
+
+export interface TermsheetMatrixView {
+  columns: TermsheetColumn[];
+  rows: TermsheetRow[];
+}
+
+export interface TimelineRow {
+  item_id: string;
+  item_ts: string | null;
+  item_type: string;
+  sub_type: string | null;
+  title: string | null;
+  buyer_entity_id: string | null;
+  snippet: string | null;
+  is_gap: boolean;
+}
+
+export interface TimelineView {
+  rows: TimelineRow[];
+  next_cursor: string | null;
+}
+
+export interface GraphNode {
+  data: { id: string; label: string; type: string };
+}
+
+export interface GraphEdge {
+  data: {
+    id: string;
+    source: string;
+    target: string;
+    kind: string;
+    weight: number;
+  };
+}
+
+export interface DealGraph {
+  available: boolean;
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+  node_count: number;
+  edge_count: number;
+  truncated: boolean;
+}
+
+export interface OnboardingSummary {
+  headline: string;
+  buyers_count: number;
+  buyers_silent: number;
+  termsheets_count: number;
+  termsheet_teaser: string | null;
+  items_count: number;
+  communications_count: number;
+  coverage_gaps: { kind: string; subject: string }[];
+  generated_at: string;
+}
+
+export async function getPipelineView(dealId: string): Promise<PipelineView> {
+  return request<PipelineView>(
+    `/v1/deals/${encodeURIComponent(dealId)}/views/pipeline`
+  );
+}
+
+export async function getTermsheetMatrix(
+  dealId: string
+): Promise<TermsheetMatrixView> {
+  return request<TermsheetMatrixView>(
+    `/v1/deals/${encodeURIComponent(dealId)}/views/termsheets`
+  );
+}
+
+export async function getTimelineView(
+  dealId: string,
+  cursor?: string | null
+): Promise<TimelineView> {
+  const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
+  return request<TimelineView>(
+    `/v1/deals/${encodeURIComponent(dealId)}/views/timeline${query}`
+  );
+}
+
+export async function getDealGraph(dealId: string): Promise<DealGraph> {
+  return request<DealGraph>(`/v1/deals/${encodeURIComponent(dealId)}/graph`);
+}
+
+export async function getOnboardingSummary(
+  dealId: string
+): Promise<OnboardingSummary | null> {
+  const data = await request<{ summary: OnboardingSummary | null }>(
+    `/v1/deals/${encodeURIComponent(dealId)}/onboarding-summary`
+  );
+  return data.summary;
+}
+
+export async function regenerateOnboardingSummary(
+  dealId: string
+): Promise<OnboardingSummary | null> {
+  const data = await request<{ summary: OnboardingSummary | null }>(
+    `/v1/deals/${encodeURIComponent(dealId)}/onboarding-summary`,
+    { method: "POST" }
+  );
+  return data.summary;
+}
+
+// URL to download the deal export zip (items index, term sheets, timeline).
+export function dealExportUrl(dealId: string): string {
+  return `${API_URL}/v1/deals/${encodeURIComponent(dealId)}/export`;
+}
+
 // --- Query (SSE) -----------------------------------------------------------
 
 export type QueryIntent = "lookup" | "comparison" | "timeline" | "synthesis";

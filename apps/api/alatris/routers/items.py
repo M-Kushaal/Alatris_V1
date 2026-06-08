@@ -69,9 +69,11 @@ async def upload_items(
     settings = get_settings()
     if settings.ingest_mode == "inline":
         from alatris.pipeline.runner import run_item_pipeline
+        from alatris.workers.tasks.refresh_views import trigger_refresh
 
         for item in items:
             await run_item_pipeline(session, str(item.id))
+        await trigger_refresh(session, deal_id)
     else:
         # Persist provisional rows before the worker can pick them up.
         await session.commit()
@@ -156,14 +158,18 @@ async def retry_item(
     settings = get_settings()
     if settings.ingest_mode == "inline":
         from alatris.pipeline.runner import run_item_pipeline
+        from alatris.workers.tasks.refresh_views import trigger_refresh
 
         await run_item_pipeline(session, str(item.id), force=True)
-    else:
-        item.status = "processing"
-        await session.commit()
-        from alatris.workers.tasks.process_item import process_item
+        deal_id = await item_service.get_item_deal_id(session, item.id)
+        if deal_id:
+            await trigger_refresh(session, deal_id)
+        return item_service.item_to_out(item, deal_id=deal_id)
+    item.status = "processing"
+    await session.commit()
+    from alatris.workers.tasks.process_item import process_item
 
-        process_item.delay(str(item.id), True)
+    process_item.delay(str(item.id), True)
     deal_id = await item_service.get_item_deal_id(session, item.id)
     return item_service.item_to_out(item, deal_id=deal_id)
 
