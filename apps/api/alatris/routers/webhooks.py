@@ -21,8 +21,14 @@ from alatris.core.db import get_session
 from alatris.core.problems import ProblemException
 from alatris.models.connection import Connection
 from alatris.models.subscription import ConversationSubscription
-from alatris.scoping.engine import find_deal_by_address, upsert_participants
+from alatris.scoping.engine import (
+    create_suggestion,
+    find_deal_by_address,
+    route_message,
+    upsert_participants,
+)
 from alatris.services.audit import write_audit
+from alatris.services.sync_state import update_sync_state
 
 router = APIRouter(prefix="/v1/webhooks", tags=["webhooks"])
 
@@ -82,15 +88,49 @@ async def ingest_mail(
             status=403, title="Forbidden", detail="Unregistered envelope sender."
         )
 
-    # Resolve the deal from the ingest address in To/Cc.
+    # Resolve the deal from the ingest address in To/Cc (explicit BCC scope).
     deal_id = None
     for address in [*mail.to_addrs, *mail.cc_addrs]:
         deal_id = await find_deal_by_address(session, address)
         if deal_id is not None:
             break
+
+    if deal_id is None:
+        # No explicit deal address: route by the scoping engine (participant policy
+        # → codename → drop). This is what fires participant propagation and the
+        # suggestion queue on forwards / participant replies (Phase 4 §2.6).
+        decision = await route_message(session, mail)
+        if decision.action == "drop":
+            await write_audit(
+                session,
+                actor="webhook",
+                action="ingest_dropped",
+                target_type="mail",
+                target_id=mail.message_id,
+                detail={"reason": decision.reason},
+            )
+            await session.commit()
+            return {"status": "dropped"}
+        if decision.action == "suggest" and decision.deal_id is not None:
+            suggestion = await create_suggestion(
+                session, decision.deal_id, mail, decision.reason or "scoping"
+            )
+            await write_audit(
+                session,
+                actor="webhook",
+                action="suggestion_created",
+                target_type="deal",
+                target_id=str(decision.deal_id),
+                detail={"suggestion_id": str(suggestion.id), "reason": decision.reason},
+            )
+            await session.commit()
+            return {"status": "suggested", "suggestion_id": str(suggestion.id)}
+        # action == "ingest": a participant with auto_ingest policy matched.
+        deal_id = decision.deal_id
+
     if deal_id is None:
         raise ProblemException(
-            status=404, title="No deal", detail="No deal ingest address on the message."
+            status=404, title="No deal", detail="Could not route the message to a deal."
         )
 
     item = await ingest_mail_item(
@@ -101,6 +141,9 @@ async def ingest_mail(
         filename=f"{mail.subject or 'email'}.eml",
         source="ingest_mailbox",
     )
+
+    # Record real sync state so the sync indicator reflects this mailbox's activity.
+    await update_sync_state(session, connection.provider, connection.account_email)
 
     # Forwarded one-off: ingest only, no subscription. Otherwise subscribe the
     # conversation and register participants so future replies propagate scope.

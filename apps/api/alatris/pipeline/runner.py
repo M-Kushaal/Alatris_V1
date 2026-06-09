@@ -37,7 +37,7 @@ from alatris.pipeline.detect import detect
 from alatris.pipeline.embed import embed_texts
 from alatris.pipeline.extract import Attachment, extract_text
 from alatris.pipeline.structured import extract_term_sheet
-from alatris.workers.tasks.backward_scan import run_backward_scan
+from alatris.workers.tasks.backward_scan import trigger_backward_scan
 
 DEAL_LINK_TYPE = "belongs_to_deal"
 
@@ -250,7 +250,7 @@ async def run_item_pipeline(
     #    retro-link newly created entities, detect merges, refresh the deal object,
     #    and write-behind to Neo4j (no-op when off).
     for entity_id in resolution.created_entity_ids:
-        await run_backward_scan(session, entity_id)
+        await trigger_backward_scan(session, entity_id)
         await detect_merges_for(session, uuid.UUID(entity_id))
     await update_deal_object(session, deal_ids, item)
     await sync_item_graph(session, item.id)

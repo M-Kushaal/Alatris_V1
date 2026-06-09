@@ -242,6 +242,9 @@ async def sync_status(
                 )
             )
         ).scalar_one_or_none()
+        # SQLite (and naive Postgres rows) drop tzinfo; assume UTC before comparing.
+        if last is not None and last.tzinfo is None:
+            last = last.replace(tzinfo=UTC)
         stale = last is None or (now - last) > _STALE_AFTER
         out.append(
             ConnectionStatusOut(

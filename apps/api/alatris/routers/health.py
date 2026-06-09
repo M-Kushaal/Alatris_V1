@@ -64,7 +64,8 @@ def check_neo4j() -> Literal["ok", "error", "disabled"]:
     try:
         from neo4j import GraphDatabase
 
-        driver = GraphDatabase.driver(settings.neo4j_uri)
+        auth = (settings.neo4j_user, settings.neo4j_password) if settings.neo4j_password else None
+        driver = GraphDatabase.driver(settings.neo4j_uri, auth=auth)
         try:
             driver.verify_connectivity()
             return "ok"

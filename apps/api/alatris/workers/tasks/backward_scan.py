@@ -142,3 +142,22 @@ def backward_scan(entity_id: str) -> int:
     if _debounced(entity_id):
         return 0
     return asyncio.run(_scan(entity_id))
+
+
+async def trigger_backward_scan(session: AsyncSession, entity_id: str | uuid.UUID) -> None:
+    """Run the backward scan: inline (dev/tests) or enqueue the debounced worker task.
+
+    Inline ingest mode scans directly on the request session; worker mode enqueues
+    ``backward_scan.delay(...)`` so the Redis debounce actually engages (instead of
+    the inline call that bypasses it). Mirrors ``trigger_refresh``; never raises.
+    """
+    from alatris.core.config import get_settings
+
+    entity_str = str(entity_id)
+    try:
+        if get_settings().ingest_mode == "inline":
+            await run_backward_scan(session, entity_str)
+        else:  # pragma: no cover - requires a broker
+            backward_scan.delay(entity_str)
+    except Exception:  # pragma: no cover - defensive
+        return

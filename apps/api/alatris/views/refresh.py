@@ -8,6 +8,7 @@ for one deal — cheap at v1 scale and trivially correct (no incremental drift).
 
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import UTC, datetime
 from typing import Any
@@ -15,6 +16,7 @@ from typing import Any
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from alatris.models.coverage_gap import CoverageGap
 from alatris.models.entity import Entity
 from alatris.models.item import Item
 from alatris.models.links import ItemEntityLink
@@ -23,6 +25,9 @@ from alatris.models.views import ViewBuyerPipeline, ViewTermsheetMatrix, ViewTim
 DEAL_LINK_TYPE = "belongs_to_deal"
 SILENT_DAYS = 14
 _SNIPPET_LEN = 200
+# A thread with no email for this many days is flagged as a coverage gap.
+THREAD_SILENT_DAYS = SILENT_DAYS
+_THREAD_PREFIX_RE = re.compile(r"^(?:re|fwd|fw)\s*:\s*", re.IGNORECASE)
 
 # Pipeline status ladder (later = further along the deal). The highest-ranked
 # status implied by any evidence wins.
@@ -289,17 +294,66 @@ async def _build_timeline_rows(
     return rows
 
 
+def _normalize_thread_subject(subject: str) -> str:
+    """Strip Re:/Fwd: prefixes and normalise whitespace/case for thread grouping."""
+    text = subject or ""
+    previous = None
+    while previous != text:
+        previous = text
+        text = _THREAD_PREFIX_RE.sub("", text.strip())
+    return re.sub(r"\s+", " ", text).strip().lower()
+
+
+async def detect_thread_silence_gaps(
+    session: AsyncSession,
+    deal_id: uuid.UUID,
+    now: datetime,
+    *,
+    threshold_days: int = THREAD_SILENT_DAYS,
+) -> list[tuple[str, datetime]]:
+    """Email threads whose most recent message is >= ``threshold_days`` old.
+
+    Groups the deal's ready email items by normalised subject and returns
+    ``(display_subject, last_ts)`` per silent thread. Calendar-meeting gaps depend
+    on connectors and are intentionally excluded (only ``item_type == 'email'``).
+    """
+    items = await _deal_items(session, deal_id)
+    last_ts: dict[str, datetime] = {}
+    display: dict[str, str] = {}
+    for item in items:
+        if item.item_type != "email":
+            continue
+        raw_subject = str((item.item_metadata or {}).get("subject") or _title(item) or "")
+        key = _normalize_thread_subject(raw_subject)
+        if not key:
+            continue
+        ts = _item_ts(item)
+        if ts is None:
+            continue
+        display.setdefault(key, raw_subject.strip() or key)
+        if key not in last_ts or ts > last_ts[key]:
+            last_ts[key] = ts
+
+    gaps: list[tuple[str, datetime]] = []
+    for key, ts in last_ts.items():
+        contact = ts if ts.tzinfo else ts.replace(tzinfo=UTC)
+        if (now - contact).days >= threshold_days:
+            gaps.append((display[key], ts))
+    return gaps
+
+
 async def refresh_views(
     session: AsyncSession, deal_id: uuid.UUID, *, now: datetime | None = None
 ) -> dict[str, int]:
     """Wipe and rebuild every view row for one deal. Caller owns the transaction.
 
-    Returns row counts per view. A no-op (returns zeros) if the id is not a deal.
+    Returns row counts per view plus ``gaps`` (thread-silence coverage gaps). A
+    no-op (returns zeros) if the id is not a deal.
     """
     now = now or datetime.now(UTC)
     deal = await session.get(Entity, deal_id)
     if deal is None or deal.entity_type != "deal":
-        return {"pipeline": 0, "termsheets": 0, "timeline": 0}
+        return {"pipeline": 0, "termsheets": 0, "timeline": 0, "gaps": 0}
 
     for model in (ViewBuyerPipeline, ViewTermsheetMatrix, ViewTimeline):
         await session.execute(
@@ -307,16 +361,33 @@ async def refresh_views(
             .where(model.deal_id == deal_id)
             .execution_options(synchronize_session=False)
         )
+    # Recompute thread-silence gaps from scratch (the computable gap kind today).
+    await session.execute(
+        delete(CoverageGap)
+        .where(CoverageGap.deal_id == deal_id, CoverageGap.kind == "thread_silent")
+        .execution_options(synchronize_session=False)
+    )
 
     items = await _deal_items(session, deal_id)
     pipeline_rows = await _build_pipeline_rows(session, deal, items, now)
     termsheet_rows = await _build_termsheet_rows(session, deal, items)
     timeline_rows = await _build_timeline_rows(session, deal, items)
 
-    session.add_all([*pipeline_rows, *termsheet_rows, *timeline_rows])
+    silent_threads = await detect_thread_silence_gaps(session, deal_id, now)
+    gap_rows = [
+        CoverageGap(
+            deal_id=deal_id,
+            kind="thread_silent",
+            ref={"subject": subject, "datetime": last_ts.isoformat()},
+        )
+        for subject, last_ts in silent_threads
+    ]
+
+    session.add_all([*pipeline_rows, *termsheet_rows, *timeline_rows, *gap_rows])
     await session.flush()
     return {
         "pipeline": len(pipeline_rows),
         "termsheets": len(termsheet_rows),
         "timeline": len(timeline_rows),
+        "gaps": len(gap_rows),
     }
