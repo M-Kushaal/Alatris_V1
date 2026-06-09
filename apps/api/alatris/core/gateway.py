@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+import time
 from collections.abc import AsyncIterator
 from typing import TYPE_CHECKING, Any
 
@@ -30,6 +31,7 @@ from tenacity import retry, stop_after_attempt, wait_exponential
 from alatris.core import gateway_mock
 from alatris.core.config import get_settings
 from alatris.core.gateway_config import Route, build_route_config, validate_gateway_config
+from alatris.core.obs import log_llm_call
 from alatris.core.spend import get_spend_tracker
 
 if TYPE_CHECKING:
@@ -133,6 +135,7 @@ class Gateway:
     @retry(wait=wait_exponential(min=1, max=20), stop=stop_after_attempt(5), reraise=True)
     def _complete_paid(self, route: Route, cfg: dict[str, Any], system: str, user: str) -> str:
         provider = cfg["provider"]
+        start = time.perf_counter()
         with self._sync_sem:
             if provider in ("openai", "deepseek"):
                 resp = self._sync_oai(provider).chat.completions.create(
@@ -145,12 +148,9 @@ class Gateway:
                     temperature=cfg.get("temperature", 0.0),
                 )
                 usage = getattr(resp, "usage", None)
-                self._spend.record(
-                    str(route),
-                    cfg["model"],
-                    getattr(usage, "prompt_tokens", 0) or 0,
-                    getattr(usage, "completion_tokens", 0) or 0,
-                )
+                pt = getattr(usage, "prompt_tokens", 0) or 0
+                ct = getattr(usage, "completion_tokens", 0) or 0
+                self._trace(route, provider, cfg["model"], pt, ct, start)
                 return str(resp.choices[0].message.content or "")
             if provider == "gemini":
                 resp = self._gemini.models.generate_content(
@@ -163,14 +163,32 @@ class Gateway:
                     },
                 )
                 usage = getattr(resp, "usage_metadata", None)
-                self._spend.record(
-                    str(route),
-                    cfg["model"],
-                    getattr(usage, "prompt_token_count", 0) or 0,
-                    getattr(usage, "candidates_token_count", 0) or 0,
-                )
+                pt = getattr(usage, "prompt_token_count", 0) or 0
+                ct = getattr(usage, "candidates_token_count", 0) or 0
+                self._trace(route, provider, cfg["model"], pt, ct, start)
                 return str(resp.text or "")
         raise ValueError(f"unknown provider: {provider!r}")
+
+    def _trace(
+        self,
+        route: Route,
+        provider: str,
+        model: str,
+        prompt_tokens: int,
+        completion_tokens: int,
+        start: float,
+    ) -> None:
+        """Record spend for a completed call and emit a structured LLM trace."""
+        cost = self._spend.record(str(route), model, prompt_tokens, completion_tokens)
+        log_llm_call(
+            route=str(route),
+            provider=provider,
+            model=model,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            cost_usd=cost,
+            latency_ms=int((time.perf_counter() - start) * 1000),
+        )
 
     def complete_json(self, route: Route | str, system: str, user: str, **overrides: Any) -> Any:
         """Complete and parse JSON. One retry with a stricter instruction on a
@@ -200,13 +218,14 @@ class Gateway:
         # The embeddings API rejects empty strings; substitute a single space so
         # the request never 400s and the result count/order matches ``texts``.
         safe = [t if t.strip() else " " for t in texts]
+        start = time.perf_counter()
         with self._sync_sem:
             resp = self._openai.embeddings.create(
                 model=cfg["model"], input=safe, dimensions=get_settings().embedding_dim
             )
         usage = getattr(resp, "usage", None)
-        self._spend.record(
-            str(Route.EMBED), cfg["model"], getattr(usage, "total_tokens", 0) or 0, 0
+        self._trace(
+            Route.EMBED, "openai", cfg["model"], getattr(usage, "total_tokens", 0) or 0, 0, start
         )
         return [list(item.embedding) for item in resp.data]
 
@@ -243,6 +262,7 @@ class Gateway:
             return
         provider = cfg["provider"]
         self._spend.enforce(str(resolved))
+        start = time.perf_counter()
         accumulated: list[str] = []
         async with self._async_sem:
             if provider in ("openai", "deepseek"):
@@ -277,10 +297,10 @@ class Gateway:
             else:
                 raise ValueError(f"unknown provider: {provider!r}")
         # Streaming usage is not reliably available mid-stream; record an estimate
-        # (~4 chars/token) so the daily ceiling still reflects streamed answers.
+        # (~4 chars/token) so the daily ceiling + trace still reflect streamed answers.
         prompt_tokens = (len(system) + len(user)) // 4
         completion_tokens = len("".join(accumulated)) // 4
-        self._spend.record(str(resolved), cfg["model"], prompt_tokens, completion_tokens)
+        self._trace(resolved, provider, cfg["model"], prompt_tokens, completion_tokens, start)
 
 
 _gateway: Gateway | None = None

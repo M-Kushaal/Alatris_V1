@@ -123,10 +123,21 @@ class SpendTracker:
     def _check_budget(self) -> None:
         if self.daily_ceiling <= 0:
             return
-        if self.today_spend() >= self.daily_ceiling:
+        spend = self.today_spend()
+        if spend >= self.daily_ceiling:
             raise BudgetExceededError(
                 f"Daily spend ceiling reached (${self.daily_ceiling:.2f}). "
                 "Calls are refused until tomorrow (UTC) or the ceiling is raised."
+            )
+        if spend >= 0.8 * self.daily_ceiling:
+            # Alert condition: spend approaching the daily ceiling.
+            _log.warning(
+                "spend approaching daily ceiling",
+                extra={
+                    "event": "spend_alert",
+                    "spend_usd": round(spend, 6),
+                    "daily_ceiling_usd": self.daily_ceiling,
+                },
             )
 
     # -- recording / reporting ------------------------------------------------

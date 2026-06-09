@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+import uuid
+from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -12,6 +14,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from alatris.core.config import get_settings
 from alatris.core.gateway_config import validate_gateway_config
+from alatris.core.obs import configure_logging, init_sentry, request_id_var
 from alatris.core.problems import (
     Problem,
     ProblemException,
@@ -62,6 +65,8 @@ async def spend_limit_handler(_request: Request, exc: Exception) -> JSONResponse
 
 def create_app() -> FastAPI:
     """Build and configure the FastAPI application."""
+    configure_logging()
+    init_sentry("api")
     settings = get_settings()
     # Fail fast at boot on a misconfigured real-mode gateway (no-op in mock):
     # missing provider key, mock embedding dim, or an empty route model id.
@@ -86,6 +91,18 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    @app.middleware("http")
+    async def _request_id_middleware(request: Request, call_next: Any) -> Any:
+        """Propagate/generate an X-Request-ID and bind it to every log line."""
+        request_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex
+        token = request_id_var.set(request_id)
+        try:
+            response = await call_next(request)
+        finally:
+            request_id_var.reset(token)
+        response.headers["X-Request-ID"] = request_id
+        return response
 
     # RFC 7807 exception handlers.
     app.add_exception_handler(ProblemException, problem_exception_handler)  # type: ignore[arg-type]

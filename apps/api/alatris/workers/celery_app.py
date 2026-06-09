@@ -2,11 +2,33 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from celery import Celery
+from celery.signals import task_postrun, task_prerun, worker_process_init
 
 from alatris.core.config import get_settings
+from alatris.core.obs import configure_logging, init_sentry, task_id_var
 
 settings = get_settings()
+
+
+@worker_process_init.connect  # type: ignore[misc]
+def _init_worker(**_kwargs: Any) -> None:
+    """Structured logging + optional Sentry in each worker process."""
+    configure_logging()
+    init_sentry("worker")
+
+
+@task_prerun.connect  # type: ignore[misc]
+def _bind_task_id(task_id: str | None = None, **_kwargs: Any) -> None:
+    task_id_var.set(task_id)
+
+
+@task_postrun.connect  # type: ignore[misc]
+def _clear_task_id(**_kwargs: Any) -> None:
+    task_id_var.set(None)
+
 
 celery_app = Celery(
     "alatris",
