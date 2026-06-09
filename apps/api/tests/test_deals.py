@@ -21,7 +21,9 @@ async def test_deal_round_trip(client: AsyncClient) -> None:
     assert created["stage"] == "sourcing"
     assert created["item_count"] == 0
     assert created["last_activity_at"] is None
-    assert created["ingest_address"] == "project-falcon@deals.alatris.ai"
+    # Address carries a random suffix for uniqueness: <slug>-<rand>@deals.<domain>.
+    assert created["ingest_address"].startswith("project-falcon-")
+    assert created["ingest_address"].endswith("@deals.alatris.ai")
     # id must be a valid UUID string.
     uuid.UUID(created["id"])
 
@@ -58,4 +60,18 @@ async def test_buy_side_mandate(client: AsyncClient) -> None:
     assert resp.status_code == 201
     body = resp.json()
     assert body["mandate_type"] == "buy_side"
-    assert body["ingest_address"] == "blue-ocean@deals.alatris.ai"
+    assert body["ingest_address"].startswith("blue-ocean-")
+    assert body["ingest_address"].endswith("@deals.alatris.ai")
+
+
+async def test_same_codename_deals_get_distinct_addresses(client: AsyncClient) -> None:
+    """Two deals sharing a codename both create and get distinct ingest addresses."""
+    payload = {"codename": "Project Falcon", "mandate_type": "sell_side"}
+    first = await client.post("/v1/deals", json=payload)
+    second = await client.post("/v1/deals", json=payload)
+    assert first.status_code == 201
+    assert second.status_code == 201  # no UNIQUE-constraint collision
+    addr1 = first.json()["ingest_address"]
+    addr2 = second.json()["ingest_address"]
+    assert addr1 != addr2
+    assert addr1.startswith("project-falcon-") and addr2.startswith("project-falcon-")

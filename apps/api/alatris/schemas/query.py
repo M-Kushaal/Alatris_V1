@@ -23,6 +23,8 @@ class QueryRequest(BaseModel):
     item_type: ItemType | None = None
     sub_type: SubType | None = None
     data_layer: DataLayer | None = None
+    # Optional entity scope: restrict retrieval to items linked to this entity.
+    entity_id: str | None = None
 
 
 class ChunkOut(BaseModel):

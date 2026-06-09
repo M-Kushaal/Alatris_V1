@@ -51,6 +51,16 @@ async def _deal_ids_for_item(session: AsyncSession, item_id: uuid.UUID) -> list[
     return [row[0] for row in result.all()]
 
 
+async def _entity_ids_for_item(session: AsyncSession, item_id: uuid.UUID) -> list[uuid.UUID]:
+    """Resolved (non-deal) entity links for an item — the chunk-payload entity scope."""
+    stmt = select(ItemEntityLink.entity_id).where(
+        ItemEntityLink.item_id == item_id,
+        ItemEntityLink.link_type != DEAL_LINK_TYPE,
+    )
+    result = await session.execute(stmt)
+    return [row[0] for row in result.all()]
+
+
 async def _fail(
     session: AsyncSession, item: Item, metadata: dict[str, Any], stage: str, reason: str
 ) -> Item:
@@ -173,7 +183,8 @@ async def run_item_pipeline(
 
     item.content_text = extraction.text
 
-    # 4. Chunk + embed + upsert vectors.
+    # 4. Chunk; then resolve entities BEFORE building chunk payloads so each chunk
+    #    carries its item's resolved entity_ids (used by entity-scoped retrieval).
     metadata["pipeline_stage"] = "chunk"
     await session.execute(
         delete(Chunk).where(Chunk.item_id == item.id).execution_options(synchronize_session=False)
@@ -181,9 +192,21 @@ async def run_item_pipeline(
     vectors.delete_by_item(str(item.id))
     chunk_specs = chunk_item(item_type, sub_type, extraction.text)
     deal_ids = await _deal_ids_for_item(session, item.id)
+
+    # Resolve references first (entities + links), then read the item's entity ids.
+    metadata["pipeline_stage"] = "intelligence"
+    get_ref_vector_store().delete_by_item(str(item.id))  # idempotent on reprocess
+    email_meta = metadata.get("email")
+    references = extract_references(
+        item_type=item_type, text=extraction.text, email_meta=email_meta
+    )
+    resolution = await resolve_item_references(session, item.id, references, deal_ids)
+    metadata["unresolved_refs"] = resolution.resolved_refs
+    await session.flush()
+    entity_ids = await _entity_ids_for_item(session, item.id)
+
     metadata["pipeline_stage"] = "embed"
     embeddings = embed_texts([c.text for c in chunk_specs])
-
     points: list[VectorPoint] = []
     for spec, vector in zip(chunk_specs, embeddings, strict=True):
         chunk = Chunk(
@@ -205,7 +228,7 @@ async def run_item_pipeline(
                     "sub_type": sub_type,
                     "data_layer": data_layer,
                     "deal_ids": [str(d) for d in deal_ids],
-                    "entity_ids": [],
+                    "entity_ids": [str(e) for e in entity_ids],
                     "item_ts": item.item_ts.isoformat() if item.item_ts else None,
                 },
             )
@@ -223,21 +246,14 @@ async def run_item_pipeline(
         metadata.pop("termsheet", None)
         metadata.pop("extracted_fields", None)
 
-    # 6. Intelligence: references → resolution → links; retro-link + merges (Phase 3).
-    metadata["pipeline_stage"] = "intelligence"
-    get_ref_vector_store().delete_by_item(str(item.id))  # idempotent on reprocess
-    email_meta = metadata.get("email")
-    references = extract_references(
-        item_type=item_type, text=extraction.text, email_meta=email_meta
-    )
-    resolution = await resolve_item_references(session, item.id, references, deal_ids)
-    metadata["unresolved_refs"] = resolution.resolved_refs
-    await session.flush()
+    # 6. Downstream intelligence effects (resolution already ran in stage 4):
+    #    retro-link newly created entities, detect merges, refresh the deal object,
+    #    and write-behind to Neo4j (no-op when off).
     for entity_id in resolution.created_entity_ids:
         await run_backward_scan(session, entity_id)
         await detect_merges_for(session, uuid.UUID(entity_id))
     await update_deal_object(session, deal_ids, item)
-    await sync_item_graph(session, item.id)  # write-behind to Neo4j (no-op when off)
+    await sync_item_graph(session, item.id)
 
     metadata["extraction_method"] = extraction.method
     metadata["chunk_count"] = len(chunk_specs)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import secrets
 import uuid
 from datetime import datetime
 
@@ -32,10 +33,17 @@ def slugify(value: str) -> str:
     return slug or "deal"
 
 
-def build_ingest_address(codename: str) -> str:
-    """Build the deal ingest address ``<slug>@deals.<INGEST_DOMAIN>``."""
+def build_ingest_address(codename: str, *, suffix: str | None = None) -> str:
+    """Build the deal ingest address ``<slug>[-<suffix>]@deals.<INGEST_DOMAIN>``.
+
+    ``create_deal`` passes a short random ``suffix`` so two deals that share a
+    codename get distinct addresses and never collide on the UNIQUE constraint.
+    The no-suffix form is the deterministic display fallback for legacy rows.
+    """
     settings = get_settings()
-    return f"{slugify(codename)}@deals.{settings.ingest_domain}"
+    slug = slugify(codename)
+    local = f"{slug}-{suffix}" if suffix else slug
+    return f"{local}@deals.{settings.ingest_domain}"
 
 
 def entity_to_deal_out(
@@ -85,7 +93,8 @@ async def _deal_item_stats(
 
 async def create_deal(session: AsyncSession, payload: DealCreate) -> DealOut:
     """Create a deal entity and return its :class:`DealOut` representation."""
-    ingest_address = build_ingest_address(payload.codename)
+    # Random suffix keeps the address unique even when two deals share a codename.
+    ingest_address = build_ingest_address(payload.codename, suffix=secrets.token_hex(3))
     entity = Entity(
         entity_type="deal",
         name=payload.codename,

@@ -171,20 +171,20 @@ async def test_graph_degraded_when_neo4j_off(client: AsyncClient) -> None:
     assert graph["edges"] == []
 
 
-async def test_onboarding_summary_generate_and_read(client: AsyncClient) -> None:
+async def test_onboarding_summary_auto_and_regenerate(client: AsyncClient) -> None:
     deal_id = await _deal(client, "Summary Deal")
     await client.post(
         f"/v1/deals/{deal_id}/items",
         files=[("files", ("term.txt", TERM_SHEET_TXT, "text/plain"))],
     )
-    # Not generated until requested.
-    before = (await client.get(f"/v1/deals/{deal_id}/onboarding-summary")).json()
-    assert before["summary"] is None
+    # Auto-generated on ingest (backfill completion) — appears without a button.
+    before = (await client.get(f"/v1/deals/{deal_id}/onboarding-summary")).json()["summary"]
+    assert before is not None
+    assert before["termsheets_count"] == 1
+    assert "headline" in before
 
+    # The explicit endpoint forces a regenerate and returns a fresh summary.
     generated = (await client.post(f"/v1/deals/{deal_id}/onboarding-summary")).json()["summary"]
     assert generated["termsheets_count"] == 1
     assert generated["items_count"] >= 1
     assert "headline" in generated
-
-    after = (await client.get(f"/v1/deals/{deal_id}/onboarding-summary")).json()["summary"]
-    assert after["headline"] == generated["headline"]

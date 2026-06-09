@@ -111,6 +111,29 @@ def _connect() -> GraphSync | None:
 DEAL_LINK_TYPE = "belongs_to_deal"
 
 
+def _entity_domains(entity: Entity) -> set[str]:
+    """Email domains associated with an entity, from its metadata."""
+    meta = entity.entity_metadata or {}
+    domains: set[str] = set()
+    email = meta.get("email")
+    if isinstance(email, str) and "@" in email:
+        domains.add(email.rsplit("@", 1)[-1].strip().lower())
+    domain = meta.get("domain")
+    if isinstance(domain, str) and domain.strip():
+        domains.add(domain.strip().lower())
+    return domains
+
+
+def employment_evidence(person: Entity, company: Entity) -> bool:
+    """True only with evidence a person works at a company.
+
+    Evidence is a shared email domain (the person's address/domain matches the
+    company's), NOT mere co-mention in the same item. This prevents a WORKS_AT
+    edge between every co-mentioned person↔company pair.
+    """
+    return bool(_entity_domains(person) & _entity_domains(company))
+
+
 async def sync_item(session: AsyncSession, item_id: uuid.UUID) -> None:
     """Write-behind: mirror an item's entities + edges into Neo4j (best-effort).
 
@@ -147,7 +170,10 @@ async def sync_item(session: AsyncSession, item_id: uuid.UUID) -> None:
                 graph.sync_co_occurrence(a=str(a.id), b=str(b.id))
         for person in people:
             for company in companies:
-                graph.sync_works_at(person=str(person.id), company=str(company.id))
+                # Only emit WORKS_AT with evidence (shared email domain), not for
+                # every co-mentioned person↔company pair.
+                if employment_evidence(person, company):
+                    graph.sync_works_at(person=str(person.id), company=str(company.id))
     except Exception:
         return  # Neo4j down degrades silently.
 

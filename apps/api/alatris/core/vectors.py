@@ -66,8 +66,9 @@ class VectorStore(Protocol):
         item_type: str | None = None,
         sub_type: str | None = None,
         data_layer: str | None = None,
+        entity_ids: list[str] | None = None,
     ) -> list[VectorHit]:
-        """Return the ``limit`` nearest points, filtered by deal/type/layer."""
+        """Return the ``limit`` nearest points, filtered by deal/type/layer/entity."""
         ...
 
     def count(self) -> int:
@@ -116,8 +117,10 @@ class InMemoryVectorStore:
         item_type: str | None = None,
         sub_type: str | None = None,
         data_layer: str | None = None,
+        entity_ids: list[str] | None = None,
     ) -> list[VectorHit]:
         hits: list[VectorHit] = []
+        wanted_entities = set(entity_ids) if entity_ids else None
         for point in self._points.values():
             payload = point.payload
             if deal_id is not None and deal_id not in (payload.get("deal_ids") or []):
@@ -127,6 +130,10 @@ class InMemoryVectorStore:
             if sub_type is not None and payload.get("sub_type") != sub_type:
                 continue
             if data_layer is not None and payload.get("data_layer") != data_layer:
+                continue
+            if wanted_entities is not None and not wanted_entities.intersection(
+                payload.get("entity_ids") or []
+            ):
                 continue
             hits.append(VectorHit(point.id, _cosine(query, point.vector), payload))
         hits.sort(key=lambda hit: hit.score, reverse=True)
@@ -206,6 +213,7 @@ class QdrantVectorStore:
         item_type: str | None = None,
         sub_type: str | None = None,
         data_layer: str | None = None,
+        entity_ids: list[str] | None = None,
     ) -> list[VectorHit]:
         must: list[Any] = []
         if deal_id is not None:
@@ -225,6 +233,13 @@ class QdrantVectorStore:
                         key=key, match=self._qmodels.MatchValue(value=value)
                     )
                 )
+        if entity_ids:
+            # MatchAny: keep chunks whose payload entity_ids include any requested id.
+            must.append(
+                self._qmodels.FieldCondition(
+                    key="entity_ids", match=self._qmodels.MatchAny(any=list(entity_ids))
+                )
+            )
         flt = self._qmodels.Filter(must=must) if must else None
         response = self._client.query_points(
             collection_name=self._collection,

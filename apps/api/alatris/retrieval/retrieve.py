@@ -83,6 +83,17 @@ def _keywords(question: str) -> list[str]:
     return out[:_MAX_KEYWORDS]
 
 
+def _entity_item_clause(entity_id: str):  # type: ignore[no-untyped-def]
+    """A clause restricting items to those linked to ``entity_id`` (non-deal links)."""
+    entity_uuid = uuid.UUID(entity_id)
+    return Item.id.in_(
+        select(ItemEntityLink.item_id).where(
+            ItemEntityLink.entity_id == entity_uuid,
+            ItemEntityLink.link_type != DEAL_LINK_TYPE,
+        )
+    )
+
+
 async def hybrid_retrieve(
     session: AsyncSession,
     deal_id: str,
@@ -93,11 +104,18 @@ async def hybrid_retrieve(
     item_type: str | None = None,
     sub_type: str | None = None,
     data_layer: str | None = None,
+    entity_id: str | None = None,
     vectors: VectorStore | None = None,
 ) -> list[RetrievedChunk]:
-    """Embed + vector-search, then add structured and keyword legs; merge/dedupe."""
+    """Embed + vector-search, then add structured and keyword legs; merge/dedupe.
+
+    When ``entity_id`` is given, every leg is scoped to items linked to that
+    entity (vector leg via the chunk-payload ``entity_ids``, SQL legs via the
+    item-entity link table).
+    """
     store = vectors or get_vector_store()
     deal_uuid = uuid.UUID(deal_id)
+    entity_clause = _entity_item_clause(entity_id) if entity_id else None
 
     by_id: dict[str, RetrievedChunk] = {}
 
@@ -109,6 +127,7 @@ async def hybrid_retrieve(
         item_type=item_type,
         sub_type=sub_type,
         data_layer=data_layer,
+        entity_ids=[entity_id] if entity_id else None,
     )
     if hits:
         score_by_id = {hit.id: hit.score for hit in hits}
@@ -119,9 +138,10 @@ async def hybrid_retrieve(
 
     # Structured leg: comparison questions see every term sheet.
     if intent == "comparison":
-        rows = (
-            await session.execute(_deal_join(deal_uuid).where(Item.sub_type == "term_sheet"))
-        ).all()
+        stmt = _deal_join(deal_uuid).where(Item.sub_type == "term_sheet")
+        if entity_clause is not None:
+            stmt = stmt.where(entity_clause)
+        rows = (await session.execute(stmt)).all()
         for chunk, item in rows:
             by_id.setdefault(str(chunk.id), _to_chunk(chunk, item, 0.0))
 
@@ -129,7 +149,10 @@ async def hybrid_retrieve(
     keywords = _keywords(question)
     if keywords:
         clause = or_(*[Chunk.chunk_text.ilike(f"%{kw}%") for kw in keywords])
-        rows = (await session.execute(_deal_join(deal_uuid).where(clause).limit(20))).all()
+        stmt = _deal_join(deal_uuid).where(clause)
+        if entity_clause is not None:
+            stmt = stmt.where(entity_clause)
+        rows = (await session.execute(stmt.limit(20))).all()
         for chunk, item in rows:
             by_id.setdefault(str(chunk.id), _to_chunk(chunk, item, 0.0))
 

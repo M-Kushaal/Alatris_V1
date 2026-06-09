@@ -140,6 +140,7 @@ async def query_deal(
             item_type=payload.item_type,
             sub_type=payload.sub_type,
             data_layer=payload.data_layer,
+            entity_id=payload.entity_id,
         )
         reranked = rerank(payload.question, chunks)
         failed = await _failed_item_count(session, uuid.UUID(deal_id))

@@ -46,6 +46,23 @@ def test_in_memory_search_ranks_and_filters() -> None:
     assert hits[0].id == "c1"  # price chunk ranks first
 
 
+def test_in_memory_entity_id_filter() -> None:
+    """search(entity_ids=...) keeps only chunks whose payload entity_ids overlap."""
+    store = InMemoryVectorStore()
+    store.upsert(
+        [
+            VectorPoint("c1", embed_text("alpha"), {"deal_ids": ["d1"], "entity_ids": ["e1"]}),
+            VectorPoint("c2", embed_text("alpha"), {"deal_ids": ["d1"], "entity_ids": ["e2"]}),
+            VectorPoint("c3", embed_text("alpha"), {"deal_ids": ["d1"], "entity_ids": []}),
+        ]
+    )
+    scoped = store.search(embed_text("alpha"), deal_id="d1", entity_ids=["e1"])
+    assert {h.id for h in scoped} == {"c1"}
+    # No entity filter returns all three chunks in the deal.
+    unscoped = store.search(embed_text("alpha"), deal_id="d1")
+    assert {h.id for h in unscoped} == {"c1", "c2", "c3"}
+
+
 def _chunk(chunk_id: str, text: str, layer: str = "primary") -> RetrievedChunk:
     return RetrievedChunk(
         chunk_id=chunk_id,

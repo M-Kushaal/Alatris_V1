@@ -63,6 +63,10 @@ async def trigger_refresh(session: Any, deal_id: str | uuid.UUID) -> None:
     try:
         if get_settings().ingest_mode == "inline":
             await refresh_views(session, deal_uuid)
+            # Auto-generate the onboarding summary on first completion (no button).
+            from alatris.views.onboarding import ensure_onboarding_summary
+
+            await ensure_onboarding_summary(session, deal_uuid)
         else:  # pragma: no cover - requires a broker
             refresh_views_task.delay(str(deal_uuid))
     except Exception:  # pragma: no cover - defensive
@@ -75,6 +79,10 @@ async def _refresh_one(deal_id: str) -> dict[str, int]:
     async with get_sessionmaker()() as session:
         try:
             counts = await refresh_views(session, uuid.UUID(deal_id))
+            # Auto-generate the onboarding summary on first completion (no button).
+            from alatris.views.onboarding import ensure_onboarding_summary
+
+            await ensure_onboarding_summary(session, uuid.UUID(deal_id))
             await session.commit()
         except Exception:
             await session.rollback()

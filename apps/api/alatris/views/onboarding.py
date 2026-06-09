@@ -138,8 +138,6 @@ async def generate_onboarding_summary(session: AsyncSession, deal_id: uuid.UUID)
         narrative = get_gateway().complete(Route.ANSWER, ONBOARDING_SYSTEM, facts_prompt).strip()
         if narrative:
             headline = narrative
-    # TODO: auto-generate this summary on backfill completion once a connector
-    # exists (follow-up; not implemented here).
     summary: dict[str, Any] = {
         "headline": headline,
         "buyers_count": len(buyers),
@@ -163,3 +161,20 @@ async def generate_onboarding_summary(session: AsyncSession, deal_id: uuid.UUID)
     deal.entity_metadata = metadata
     await session.flush()
     return summary
+
+
+async def ensure_onboarding_summary(session: AsyncSession, deal_id: uuid.UUID) -> dict[str, Any]:
+    """Generate the onboarding summary if the deal doesn't have one yet.
+
+    Called automatically when a deal's views are rebuilt (i.e. after a backfill
+    completes), so the "here's what we found" summary appears without a button
+    click. Returns the existing summary unchanged when one is already present;
+    the explicit regenerate endpoint forces a fresh one.
+    """
+    deal = await session.get(Entity, deal_id)
+    if deal is None or deal.entity_type != "deal":
+        return {}
+    existing = (deal.entity_metadata or {}).get("onboarding_summary")
+    if existing:
+        return existing
+    return await generate_onboarding_summary(session, deal_id)
