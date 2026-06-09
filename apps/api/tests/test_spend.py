@@ -41,6 +41,8 @@ def test_daily_ceiling_refuses_calls(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_rate_limit_refuses_excess(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Freeze the clock so the 3 calls can't straddle a minute-window rollover.
+    monkeypatch.setattr("alatris.core.spend.time.time", lambda: 1_000_000.0)
     tracker = _tracker(rpm=2)
     tracker.enforce("classify")
     tracker.enforce("classify")
@@ -49,6 +51,7 @@ def test_rate_limit_refuses_excess(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_per_route_rpm_override(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("alatris.core.spend.time.time", lambda: 1_000_000.0)
     monkeypatch.setenv("ROUTE_EXTRACT_RPM", "1")
     tracker = _tracker(rpm=100)
     tracker.enforce("extract")

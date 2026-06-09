@@ -74,7 +74,9 @@ def _load_env_files_into_environ() -> None:
     for path in (_APP_ENV, _REPO_ROOT_ENV):
         if not path.exists():
             continue
-        for raw_line in path.read_text(encoding="utf-8").splitlines():
+        # utf-8-sig tolerates a BOM (Windows editors/PowerShell often add one),
+        # so the first key isn't corrupted into "﻿KEY".
+        for raw_line in path.read_text(encoding="utf-8-sig").splitlines():
             line = raw_line.strip()
             if not line or line.startswith("#") or "=" not in line:
                 continue
@@ -96,7 +98,7 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(
         env_file=(str(_REPO_ROOT_ENV), str(_APP_ENV)),
-        env_file_encoding="utf-8",
+        env_file_encoding="utf-8-sig",  # tolerate a BOM-prefixed .env
         extra="ignore",
         case_sensitive=False,
     )
