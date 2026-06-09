@@ -10,9 +10,42 @@ import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# libpq query params that asyncpg does not understand and must be dropped/translated.
+_LIBPQ_ONLY_PARAMS = {"sslmode", "channel_binding"}
+_SSL_REQUIRED_MODES = {"require", "verify-ca", "verify-full"}
+
+
+def normalize_database_url(raw: str) -> str:
+    """Coerce a provider Postgres URL into the asyncpg form this app uses.
+
+    Managed providers (Neon, Supabase, RDS, ...) hand out ``postgresql://...``
+    with libpq ``?sslmode=require&channel_binding=require``. SQLAlchemy + asyncpg
+    needs the ``postgresql+asyncpg://`` driver and does not understand those libpq
+    params, so this rewrites the scheme and converts ``sslmode`` to asyncpg's
+    ``ssl`` (dropping ``channel_binding``). Non-Postgres URLs (e.g. SQLite) and
+    URLs already on ``+asyncpg`` with no libpq params pass through unchanged.
+    """
+    scheme = raw.split("://", 1)[0] if "://" in raw else ""
+    if scheme in ("postgres", "postgresql"):
+        raw = "postgresql+asyncpg://" + raw.split("://", 1)[1]
+    elif scheme != "postgresql+asyncpg":
+        return raw  # sqlite, or an explicit non-asyncpg driver — leave as-is
+
+    parts = urlsplit(raw)
+    if not parts.query:
+        return raw
+    original = parse_qsl(parts.query, keep_blank_values=True)
+    kept = [(k, v) for k, v in original if k not in _LIBPQ_ONLY_PARAMS]
+    ssl_required = any(k == "sslmode" and v in _SSL_REQUIRED_MODES for k, v in original)
+    if ssl_required and not any(k == "ssl" for k, _ in kept):
+        kept.append(("ssl", "require"))
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(kept), parts.fragment))
+
 
 # Per-route model assignment is env-driven and lives in
 # :mod:`alatris.core.gateway_config` (ROUTE_DEFAULTS + ROUTE_<ROUTE>_* env vars),
@@ -74,6 +107,12 @@ class Settings(BaseSettings):
         validation_alias="DATABASE_URL",
     )
     redis_url: str = Field(default="redis://localhost:6379/0", validation_alias="REDIS_URL")
+
+    @field_validator("database_url")
+    @classmethod
+    def _normalize_db_url(cls, value: str) -> str:
+        """Accept a raw provider Postgres URL and coerce it to asyncpg form."""
+        return normalize_database_url(value)
 
     # Vector store.
     qdrant_url: str = Field(default="http://localhost:6333", validation_alias="QDRANT_URL")

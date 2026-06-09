@@ -22,6 +22,10 @@ os.environ.setdefault("STORAGE_BACKEND", "local")
 os.environ.setdefault("LOCAL_STORAGE_DIR", tempfile.mkdtemp(prefix="alatris-test-"))
 os.environ.setdefault("VECTOR_BACKEND", "memory")
 os.environ.setdefault("EMBEDDING_DIM", "8")
+# Keep the suite hermetic even when a real .env (paid mode, Neo4j Aura creds, route
+# overrides) is present: pin the externally-reaching toggle off so no test touches
+# a live graph database. (config mirrors .env into os.environ for env-driven features.)
+os.environ.setdefault("NEO4J_ENABLED", "false")
 
 import pytest  # noqa: E402
 import pytest_asyncio  # noqa: E402

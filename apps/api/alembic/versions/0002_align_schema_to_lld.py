@@ -60,7 +60,7 @@ def upgrade() -> None:
         op.execute(
             sa.text(
                 f"UPDATE {table} SET workspace_id = :wid WHERE workspace_id IS NULL"
-            ).bindparams(wid=DEFAULT_WORKSPACE_ID)
+            ).bindparams(sa.bindparam("wid", value=DEFAULT_WORKSPACE_ID, type_=sa.Uuid()))
         )
         op.alter_column(
             table,

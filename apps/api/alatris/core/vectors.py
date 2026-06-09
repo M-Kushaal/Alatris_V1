@@ -8,10 +8,28 @@ backend is used for dev/tests and the real Qdrant backend is selected by config.
 from __future__ import annotations
 
 import math
+import uuid
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from alatris.core.config import get_settings
+
+
+def _coerce_point_id(raw: str) -> str | int:
+    """Map an arbitrary id to a Qdrant-valid point id (UUID or unsigned int).
+
+    Qdrant only accepts a UUID or an unsigned integer as a point id. Chunk ids are
+    already UUIDs (pass through); composite ref ids like ``"<item>:<index>"`` are
+    mapped deterministically to a UUIDv5 so upsert/delete stay consistent.
+    """
+    if isinstance(raw, int):
+        return raw
+    text = str(raw)
+    try:
+        uuid.UUID(text)
+        return text
+    except ValueError:
+        return str(uuid.uuid5(uuid.NAMESPACE_URL, text))
 
 
 @dataclass(frozen=True)
@@ -158,6 +176,9 @@ class QdrantVectorStore:
     when ``vector_backend=qdrant``. Ensures the collection exists on first use.
     """
 
+    # Payload fields we filter or delete on; Qdrant requires an index for each.
+    _INDEXED_FIELDS = ("item_id", "deal_ids", "entity_ids", "item_type", "sub_type", "data_layer")
+
     def __init__(self, url: str, collection: str, dim: int, api_key: str | None = None) -> None:
         from qdrant_client import QdrantClient
         from qdrant_client.http import models as qmodels
@@ -171,12 +192,28 @@ class QdrantVectorStore:
                 collection_name=collection,
                 vectors_config=qmodels.VectorParams(size=dim, distance=qmodels.Distance.COSINE),
             )
+        self._ensure_payload_indexes()
+
+    def _ensure_payload_indexes(self) -> None:
+        """Create keyword payload indexes (idempotent). Managed Qdrant rejects
+        filtering/deleting on an unindexed field, so every filterable key needs one.
+        """
+        for field_name in self._INDEXED_FIELDS:
+            try:
+                self._client.create_payload_index(
+                    collection_name=self._collection,
+                    field_name=field_name,
+                    field_schema=self._qmodels.PayloadSchemaType.KEYWORD,
+                )
+            except Exception:  # noqa: BLE001 - already exists / created concurrently
+                pass
 
     def upsert(self, points: list[VectorPoint]) -> int:
         if not points:
             return 0
         qpoints = [
-            self._qmodels.PointStruct(id=p.id, vector=p.vector, payload=p.payload) for p in points
+            self._qmodels.PointStruct(id=_coerce_point_id(p.id), vector=p.vector, payload=p.payload)
+            for p in points
         ]
         self._client.upsert(collection_name=self._collection, points=qpoints)
         return len(points)
@@ -200,7 +237,7 @@ class QdrantVectorStore:
             return 0
         self._client.delete(
             collection_name=self._collection,
-            points_selector=self._qmodels.PointIdsList(points=list(ids)),
+            points_selector=self._qmodels.PointIdsList(points=[_coerce_point_id(i) for i in ids]),
         )
         return len(ids)
 
@@ -256,17 +293,20 @@ class QdrantVectorStore:
     def existing_shas(self, ids: list[str]) -> dict[str, str]:
         if not ids:
             return {}
+        # str-keyed so a UUID-typed point id from Qdrant maps back to the original.
+        by_coerced = {str(_coerce_point_id(i)): i for i in ids}
         records = self._client.retrieve(
             collection_name=self._collection,
-            ids=list(ids),
+            ids=[_coerce_point_id(i) for i in ids],
             with_payload=["text_sha256"],
             with_vectors=False,
         )
         result: dict[str, str] = {}
         for record in records:
+            original = by_coerced.get(str(record.id), str(record.id))
             sha = (record.payload or {}).get("text_sha256")
             if isinstance(sha, str):
-                result[str(record.id)] = sha
+                result[original] = sha
         return result
 
 
