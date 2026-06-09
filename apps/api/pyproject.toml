@@ -90,3 +90,6 @@ testpaths = ["tests"]
 # Put the apps/api root on sys.path so tests can import the operational
 # scripts/ package (reembed, evals) alongside the installed alatris package.
 pythonpath = ["."]
+markers = [
+    "paid: real-provider smoke tests; skipped unless GATEWAY_MODE != mock (never in default CI)",
+]
