@@ -77,7 +77,7 @@ class SpendTracker:
     """Redis-backed daily spend ceiling + per-route fixed-window rate limit."""
 
     def __init__(self, client: Any | None, *, daily_ceiling_usd: float, rpm_default: int) -> None:
-        self._r = client
+        self._r: Any = client
         self.daily_ceiling = daily_ceiling_usd
         self.rpm_default = rpm_default
 

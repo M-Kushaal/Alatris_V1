@@ -13,19 +13,19 @@ from alatris.core.obs import configure_logging, init_sentry, task_id_var
 settings = get_settings()
 
 
-@worker_process_init.connect  # type: ignore[misc]
+@worker_process_init.connect  # type: ignore[untyped-decorator]
 def _init_worker(**_kwargs: Any) -> None:
     """Structured logging + optional Sentry in each worker process."""
     configure_logging()
     init_sentry("worker")
 
 
-@task_prerun.connect  # type: ignore[misc]
+@task_prerun.connect  # type: ignore[untyped-decorator]
 def _bind_task_id(task_id: str | None = None, **_kwargs: Any) -> None:
     task_id_var.set(task_id)
 
 
-@task_postrun.connect  # type: ignore[misc]
+@task_postrun.connect  # type: ignore[untyped-decorator]
 def _clear_task_id(**_kwargs: Any) -> None:
     task_id_var.set(None)
 

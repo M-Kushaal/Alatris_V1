@@ -81,6 +81,8 @@ module = [
     "neo4j.*",
     "openai.*",
     "google.*",
+    "sentry_sdk.*",
+    "redis.*",
 ]
 ignore_missing_imports = true
 

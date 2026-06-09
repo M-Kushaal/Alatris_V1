@@ -174,7 +174,7 @@ async def ensure_onboarding_summary(session: AsyncSession, deal_id: uuid.UUID) -
     deal = await session.get(Entity, deal_id)
     if deal is None or deal.entity_type != "deal":
         return {}
-    existing = (deal.entity_metadata or {}).get("onboarding_summary")
+    existing: dict[str, Any] | None = (deal.entity_metadata or {}).get("onboarding_summary")
     if existing:
         return existing
     return await generate_onboarding_summary(session, deal_id)

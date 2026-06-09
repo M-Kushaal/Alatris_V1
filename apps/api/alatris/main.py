@@ -108,8 +108,8 @@ def create_app() -> FastAPI:
     app.add_exception_handler(ProblemException, problem_exception_handler)  # type: ignore[arg-type]
     app.add_exception_handler(StarletteHTTPException, http_exception_handler)  # type: ignore[arg-type]
     app.add_exception_handler(RequestValidationError, validation_exception_handler)  # type: ignore[arg-type]
-    app.add_exception_handler(BudgetExceededError, spend_limit_handler)  # type: ignore[arg-type]
-    app.add_exception_handler(RateLimitExceeded, spend_limit_handler)  # type: ignore[arg-type]
+    app.add_exception_handler(BudgetExceededError, spend_limit_handler)
+    app.add_exception_handler(RateLimitExceeded, spend_limit_handler)
 
     app.include_router(health_router.router)
     app.include_router(admin_router.router)

@@ -101,7 +101,7 @@ def decode_token(token: str, *, secret: str | None = None) -> dict[str, Any]:
         raise _unauthorized("Invalid token signature.")
     try:
         header = json.loads(_b64url_decode(seg_h))
-        payload = json.loads(_b64url_decode(seg_p))
+        payload: dict[str, Any] = json.loads(_b64url_decode(seg_p))
     except (ValueError, TypeError) as exc:
         raise _unauthorized("Undecodable token.") from exc
     if header.get("alg") != _ALG:

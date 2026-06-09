@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from alatris.core.auth import Principal, get_current_principal, require_deal_access
 from alatris.core.db import get_session
 from alatris.schemas.deal import DealCreate, DealOut
+from alatris.services import deal_delete
 from alatris.services import deals as deal_service
 
 router = APIRouter(
@@ -54,3 +55,14 @@ async def get_deal(
     """Get a single deal by id. Raises 404 problem+json if missing."""
     await require_deal_access(session, principal, deal_id)
     return await deal_service.get_deal(session, deal_id)
+
+
+@router.delete("/{deal_id}")
+async def delete_deal(
+    deal_id: str,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    principal: Annotated[Principal, Depends(get_current_principal)],
+) -> dict[str, object]:
+    """Delete a deal and all its data; returns a counts report (audited)."""
+    await require_deal_access(session, principal, deal_id)
+    return await deal_delete.delete_deal(session, deal_id, actor=principal.subject)
