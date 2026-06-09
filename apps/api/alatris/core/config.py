@@ -6,7 +6,9 @@ provided only through the environment; nothing sensitive is hard-coded here.
 
 from __future__ import annotations
 
+import os
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 
 from pydantic import Field
@@ -16,16 +18,51 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # :mod:`alatris.core.gateway_config` (ROUTE_DEFAULTS + ROUTE_<ROUTE>_* env vars),
 # not here, so the gateway is the single source of truth for model selection.
 
+# Resolve .env from BOTH the repo root and apps/api regardless of the process CWD
+# (the app runs from apps/api but the dev .env usually lives at the repo root).
+# Absolute paths make loading CWD-independent; a later file overrides an earlier
+# one, so a local apps/api/.env wins over the repo-root .env. Process env vars
+# still take precedence over any file (so tests/CI stay hermetic).
+_CONFIG_FILE = Path(__file__).resolve()
+_REPO_ROOT_ENV = _CONFIG_FILE.parents[4] / ".env"
+_APP_ENV = _CONFIG_FILE.parents[2] / ".env"
+
+
+def _load_env_files_into_environ() -> None:
+    """Populate ``os.environ`` from the .env files (process env always wins).
+
+    Pydantic Settings reads the .env files itself, but several env-driven features
+    read ``os.environ`` directly (gateway ROUTE_* overrides, spend MODEL_PRICE_* /
+    ROUTE_*_RPM, Sentry/LOG_LEVEL). Without this, those overrides in a .env *file*
+    would be silently ignored for local runs. ``setdefault`` keeps real process
+    env vars (and CI/test settings) authoritative. apps/api/.env wins over the
+    repo-root .env (loaded first via setdefault).
+    """
+    for path in (_APP_ENV, _REPO_ROOT_ENV):
+        if not path.exists():
+            continue
+        for raw_line in path.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, _, value = line.partition("=")
+            key = key.strip()
+            if key:
+                os.environ.setdefault(key, value.strip().strip('"').strip("'"))
+
+
+_load_env_files_into_environ()
+
 
 class Settings(BaseSettings):
     """Strongly-typed application settings.
 
-    Values are loaded from the process environment and an optional ``.env``
-    file at the working directory root.
+    Values are loaded from process environment variables (highest precedence) and
+    a ``.env`` file at the repo root or apps/api.
     """
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=(str(_REPO_ROOT_ENV), str(_APP_ENV)),
         env_file_encoding="utf-8",
         extra="ignore",
         case_sensitive=False,
@@ -45,6 +82,10 @@ class Settings(BaseSettings):
     # Graph store.
     neo4j_uri: str = Field(default="bolt://localhost:7687", validation_alias="NEO4J_URI")
     neo4j_enabled: bool = Field(default=False, validation_alias="NEO4J_ENABLED")
+    # Neo4j Aura (and any auth-enabled instance) needs credentials. Empty for a
+    # local no-auth bolt instance; set both for Aura (scheme neo4j+s://).
+    neo4j_user: str = Field(default="neo4j", validation_alias="NEO4J_USER")
+    neo4j_password: str = Field(default="", validation_alias="NEO4J_PASSWORD")
 
     # Object store.
     object_store_endpoint: str = Field(

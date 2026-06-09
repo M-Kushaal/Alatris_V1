@@ -86,9 +86,16 @@ def test_validate_is_noop_in_mock() -> None:
 
 
 def test_validate_reports_missing_keys() -> None:
-    """Paid mode names every missing provider key at once."""
+    """Paid mode names every missing provider key at once.
+
+    Uses an explicit multi-provider config so the assertion doesn't depend on the
+    ambient default route config (which env overrides can change).
+    """
+    cfg = build_route_config()
+    cfg[Route.ANSWER] = {**cfg[Route.ANSWER], "provider": "openai", "model": "m"}
+    cfg[Route.CLASSIFY] = {**cfg[Route.CLASSIFY], "provider": "gemini", "model": "m"}
     with pytest.raises(GatewayConfigError) as exc:
-        validate_gateway_config(_paid_settings(openai_api_key=None, google_api_key=None))
+        validate_gateway_config(_paid_settings(openai_api_key=None, google_api_key=None), cfg)
     msg = str(exc.value)
     assert "OPENAI_API_KEY" in msg
     assert "GOOGLE_API_KEY" in msg

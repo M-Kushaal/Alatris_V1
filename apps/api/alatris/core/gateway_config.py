@@ -79,31 +79,31 @@ class GatewayConfigError(RuntimeError):
 ROUTE_DEFAULTS: dict[Route, dict[str, Any]] = {
     Route.CLASSIFY: {
         "provider": "gemini",
-        "model": "gemini-flash-lite",
+        "model": "gemini-2.5-flash-lite",
         "max_tokens": 512,
         "temperature": 0.0,
     },
     Route.RESOLVE: {
         "provider": "gemini",
-        "model": "gemini-flash-lite",
+        "model": "gemini-2.5-flash-lite",
         "max_tokens": 512,
         "temperature": 0.0,
     },
     Route.RERANK: {
         "provider": "gemini",
-        "model": "gemini-flash-lite",
+        "model": "gemini-2.5-flash-lite",
         "max_tokens": 1024,
         "temperature": 0.0,
     },
     Route.EXTRACT: {
         "provider": "gemini",
-        "model": "gemini-flash",
+        "model": "gemini-2.5-flash",
         "max_tokens": 2048,
         "temperature": 0.0,
     },
     Route.VISION: {
         "provider": "gemini",
-        "model": "gemini-flash",
+        "model": "gemini-2.5-flash",
         "max_tokens": 4096,
         "temperature": 0.0,
     },

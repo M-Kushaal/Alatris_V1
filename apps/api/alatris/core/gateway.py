@@ -144,8 +144,7 @@ class Gateway:
                         {"role": "system", "content": system},
                         {"role": "user", "content": user},
                     ],
-                    max_tokens=cfg.get("max_tokens", 2048),
-                    temperature=cfg.get("temperature", 0.0),
+                    **self._openai_sampling(cfg, default_temp=0.0),
                 )
                 usage = getattr(resp, "usage", None)
                 pt = getattr(usage, "prompt_tokens", 0) or 0
@@ -168,6 +167,21 @@ class Gateway:
                 self._trace(route, provider, cfg["model"], pt, ct, start)
                 return str(resp.text or "")
         raise ValueError(f"unknown provider: {provider!r}")
+
+    @staticmethod
+    def _openai_sampling(cfg: dict[str, Any], *, default_temp: float) -> dict[str, Any]:
+        """Build OpenAI sampling kwargs, handling reasoning models.
+
+        gpt-5 / o-series reasoning models take ``max_completion_tokens`` (not
+        ``max_tokens``) and reject a non-default ``temperature``; classic chat
+        models (gpt-4o, gpt-4.1, DeepSeek) take ``max_tokens`` + ``temperature``.
+        """
+        model = str(cfg["model"])
+        max_tokens = cfg.get("max_tokens", 2048)
+        is_reasoning = model.startswith(("gpt-5", "o1", "o3", "o4"))
+        if is_reasoning:
+            return {"max_completion_tokens": max_tokens}
+        return {"max_tokens": max_tokens, "temperature": cfg.get("temperature", default_temp)}
 
     def _trace(
         self,
@@ -272,9 +286,8 @@ class Gateway:
                         {"role": "system", "content": system},
                         {"role": "user", "content": user},
                     ],
-                    max_tokens=cfg.get("max_tokens", 2048),
-                    temperature=cfg.get("temperature", 0.2),
                     stream=True,
+                    **self._openai_sampling(cfg, default_temp=0.2),
                 )
                 async for chunk in stream:
                     delta = chunk.choices[0].delta.content
