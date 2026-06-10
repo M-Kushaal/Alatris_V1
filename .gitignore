@@ -33,3 +33,8 @@ demo_set
 .DS_Store
 
 # NOTE: uv.lock is intentionally TRACKED (do not ignore it).
+
+# Local dev SQLite DBs (connector-branch dev runs)
+dev_connectors.db
+*.db-wal
+*.db-shm
