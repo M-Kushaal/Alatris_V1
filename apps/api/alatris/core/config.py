@@ -127,6 +127,10 @@ class Settings(BaseSettings):
     # local no-auth bolt instance; set both for Aura (scheme neo4j+s://).
     neo4j_user: str = Field(default="neo4j", validation_alias="NEO4J_USER")
     neo4j_password: str = Field(default="", validation_alias="NEO4J_PASSWORD")
+    # Target database. Classic Aura/self-hosted use "neo4j"; newer AuraDB Free
+    # instances name the home database (and user) after the instance id, so this
+    # is configurable rather than hard-coded.
+    neo4j_database: str = Field(default="neo4j", validation_alias="NEO4J_DATABASE")
 
     # Object store.
     object_store_endpoint: str = Field(

@@ -83,20 +83,21 @@ async def main() -> int:
         "RETURN count(p) AS n",
         p=person,
         d=deal,
-        database_="neo4j",
+        database_=settings.neo4j_database,
     )
     hop_count = two_hop[0]["n"]
     reach, _, _ = driver.execute_query(
         "MATCH (:Entity {pg_id:$p})-[*1..2]-(n:Entity) RETURN DISTINCT n.pg_id AS pid",
         p=person,
-        database_="neo4j",
+        database_=settings.neo4j_database,
     )
     reachable = {r["pid"] for r in reach}
     includes_both = company in reachable and deal in reachable
     print(f"2-HOP WORKS_AT->BUYER_IN path count: {hop_count}")
     print(f"2-hop reachable from person includes company+deal: {includes_both}")
     driver.execute_query(
-        "MATCH (e:Entity) WHERE e.pg_id STARTS WITH 'verify-' DETACH DELETE e", database_="neo4j"
+        "MATCH (e:Entity) WHERE e.pg_id STARTS WITH 'verify-' DETACH DELETE e",
+        database_=settings.neo4j_database,
     )
     driver.close()
     write_read_ok = hop_count == 1 and company in reachable and deal in reachable
@@ -121,7 +122,7 @@ async def main() -> int:
     found, _, _ = driver.execute_query(
         "MATCH (e:Entity) WHERE e.pg_id IN $ids RETURN e.pg_id AS pid, e.name AS name",
         ids=ids,
-        database_="neo4j",
+        database_=settings.neo4j_database,
     )
     print(f"reconciled nodes found in Neo4j: {len(found)} of {len(ids)}")
     reconcile_ok = len(found) == len(ids)
@@ -131,7 +132,9 @@ async def main() -> int:
         await session.execute(delete(Entity).where(Entity.id.in_([uuid.UUID(i) for i in ids])))
         await session.commit()
     driver.execute_query(
-        "MATCH (e:Entity) WHERE e.pg_id IN $ids DETACH DELETE e", ids=ids, database_="neo4j"
+        "MATCH (e:Entity) WHERE e.pg_id IN $ids DETACH DELETE e",
+        ids=ids,
+        database_=settings.neo4j_database,
     )
     driver.close()
     print(f"RECONCILE_REBUILD: {'OK' if reconcile_ok else 'FAILED'}")

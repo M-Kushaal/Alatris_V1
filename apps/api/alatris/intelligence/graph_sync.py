@@ -103,7 +103,7 @@ def _connect() -> GraphSync | None:
 
         auth = (settings.neo4j_user, settings.neo4j_password) if settings.neo4j_password else None
         driver = GraphDatabase.driver(settings.neo4j_uri, auth=auth)
-        session = driver.session()
+        session = driver.session(database=settings.neo4j_database)
         return GraphSync(session)
     except Exception:
         return None
