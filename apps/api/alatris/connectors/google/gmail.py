@@ -55,11 +55,28 @@ def _decode_raw(raw_b64: str) -> bytes:
 async def get_thread_raw_messages(
     access_token: str, thread_id: str, *, client: httpx.AsyncClient | None = None
 ) -> list[bytes]:
-    """Return every message in a thread as raw RFC822 bytes (in thread order)."""
-    data = await _get(f"{GMAIL_BASE}/threads/{thread_id}", access_token, {"format": "raw"}, client)
-    out: list[bytes] = []
-    for message in data.get("messages") or []:
-        raw = message.get("raw")
-        if raw:
-            out.append(_decode_raw(str(raw)))
-    return out
+    """Return every message in a thread as raw RFC822 bytes (in thread order).
+
+    ``threads.get`` does NOT support ``format=raw`` — only ``messages.get`` does —
+    so we list the thread's message ids (``format=minimal``) then fetch each
+    message's raw MIME. The HTTP client is reused across the calls.
+    """
+    own = client is None
+    client = client or httpx.AsyncClient(timeout=_TIMEOUT)
+    try:
+        thread = await _get(
+            f"{GMAIL_BASE}/threads/{thread_id}", access_token, {"format": "minimal"}, client
+        )
+        message_ids = [str(m["id"]) for m in (thread.get("messages") or []) if m.get("id")]
+        out: list[bytes] = []
+        for message_id in message_ids:
+            data = await _get(
+                f"{GMAIL_BASE}/messages/{message_id}", access_token, {"format": "raw"}, client
+            )
+            raw = data.get("raw")
+            if raw:
+                out.append(_decode_raw(str(raw)))
+        return out
+    finally:
+        if own:
+            await client.aclose()

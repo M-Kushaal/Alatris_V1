@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -55,16 +56,23 @@ _EML_WITH_ATTACHMENT = (
 
 
 def _transport(thread_id: str, raws: list[bytes]) -> httpx.MockTransport:
+    by_id = {f"m{i}": raw for i, raw in enumerate(raws)}
+
     def handler(request: httpx.Request) -> httpx.Response:
         url = str(request.url)
+        message_get = re.search(r"/messages/([^/?]+)", url)
+        if message_get:  # messages.get format=raw
+            mid = message_get.group(1)
+            if mid in by_id:
+                encoded = base64.urlsafe_b64encode(by_id[mid]).decode()
+                return httpx.Response(200, json={"id": mid, "raw": encoded})
+            return httpx.Response(404, json={"error": "no such message"})
         if "/messages" in url:  # rfc822msgid search
             return httpx.Response(200, json={"messages": [{"id": "m0", "threadId": thread_id}]})
-        if f"/threads/{thread_id}" in url:
-            messages = [
-                {"id": f"m{i}", "threadId": thread_id, "raw": base64.urlsafe_b64encode(r).decode()}
-                for i, r in enumerate(raws)
-            ]
-            return httpx.Response(200, json={"id": thread_id, "messages": messages})
+        if f"/threads/{thread_id}" in url:  # threads.get format=minimal -> message ids
+            return httpx.Response(
+                200, json={"id": thread_id, "messages": [{"id": mid} for mid in by_id]}
+            )
         return httpx.Response(404, json={"error": "unexpected url"})
 
     return httpx.MockTransport(handler)
