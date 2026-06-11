@@ -96,12 +96,16 @@ async def ingest_raw_message(
     session: AsyncSession,
     deal_id: uuid.UUID,
     raw: bytes,
+    *,
+    exclude_addresses: set[str] | None = None,
 ) -> tuple[str | None, int]:
     """Ingest one raw RFC822 message into a deal via the existing pipeline.
 
     Dedups by RFC822 Message-ID (an existing canonical ``gmail`` copy is skipped);
-    registers the message's participants on the deal. Returns
-    ``(item_id or None if skipped, count of provisional copies removed)``.
+    registers the message's participants on the deal. ``exclude_addresses`` are
+    dropped from participant registration — used to exclude the connected mailbox's
+    own address, which is on every message and is not a deal-specific routing signal.
+    Returns ``(item_id or None if skipped, count of provisional copies removed)``.
     """
     mail = parse_mail(raw)
     if not mail.message_id:
@@ -119,8 +123,10 @@ async def ingest_raw_message(
     )
     # Canonical wins: drop any provisional copies sharing this Message-ID.
     deduped = await dedup_canonical(session, mail.message_id, item.id)
-    if mail.participants:
-        await upsert_participants(session, deal_id, mail.participants)
+    excluded = {a.lower() for a in (exclude_addresses or set())}
+    participants = [p for p in mail.participants if p.lower() not in excluded]
+    if participants:
+        await upsert_participants(session, deal_id, participants)
     return str(item.id), deduped
 
 
@@ -151,7 +157,9 @@ async def fetch_and_ingest_thread(
 
     result = ThreadIngestResult(thread_id=thread_id)
     for raw in raw_messages:
-        item_id, deduped = await ingest_raw_message(session, deal_id, raw)
+        item_id, deduped = await ingest_raw_message(
+            session, deal_id, raw, exclude_addresses={connection.account_email}
+        )
         if item_id is None:
             result.skipped += 1
             continue

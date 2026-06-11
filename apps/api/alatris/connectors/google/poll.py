@@ -120,7 +120,9 @@ async def _handle_message(
         if raw is None:
             result.skipped += 1
             return
-        item_id, _ = await sync.ingest_raw_message(session, subscription.deal_id, raw)
+        item_id, _ = await sync.ingest_raw_message(
+            session, subscription.deal_id, raw, exclude_addresses={connection.account_email}
+        )
         result.ingested += 1 if item_id else 0
         result.skipped += 0 if item_id else 1
         return
@@ -139,7 +141,9 @@ async def _handle_message(
         if raw is None:
             result.skipped += 1
             return
-        item_id, _ = await sync.ingest_raw_message(session, decision.deal_id, raw)
+        item_id, _ = await sync.ingest_raw_message(
+            session, decision.deal_id, raw, exclude_addresses={connection.account_email}
+        )
         if item_id:
             result.ingested += 1
             # Subscribe the new thread so future replies on it auto-ingest.

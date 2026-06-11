@@ -248,6 +248,38 @@ async def test_participant_auto_ingest_subscribes_thread(
         assert await _count(session, ConversationSubscription, conversation_ref="T-new") == 1
 
 
+async def test_owner_address_not_registered_as_participant(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    # A subscribed-thread message TO the mailbox owner must register the counterparty
+    # but NOT the owner's own address (it's on every message → not a routing signal).
+    mock = _GmailMock(
+        profile_history_id="200",
+        history_refs=[("mO", "T-sub")],
+        messages={"mO": _msg(message_id="<o@x>", thread_id="T-sub", sender="counterparty@x.com")},
+    )
+    async with session_factory() as session:
+        conn = _connection()
+        session.add(conn)
+        deal_id = await _deal(session)
+        session.add(
+            ConversationSubscription(
+                deal_id=deal_id, provider="gmail", mailbox=MAILBOX,
+                conversation_ref="T-sub", subscribed_via="manual",
+            )
+        )
+        await _seed_cursor(session, "100")
+        await session.flush()
+        async with mock.client() as client:
+            await poll.poll_connection(session, conn, http_client=client)
+        registered = {
+            p.email_address
+            for p in (await session.execute(select(DealParticipant))).scalars().all()
+        }
+        assert "counterparty@x.com" in registered
+        assert MAILBOX not in registered  # owner excluded
+
+
 async def test_participant_suggest_is_metadata_only(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
