@@ -333,6 +333,31 @@ async def test_codename_in_subject_suggests(
         assert "mE" not in mock.raw_fetched  # codename match reads subject only
 
 
+async def test_vanished_message_is_skipped_not_fatal(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    # history references a message id that 404s on fetch (e.g. a sent draft id that
+    # was superseded) — the poll must skip it and keep going, not crash.
+    mock = _GmailMock(
+        profile_history_id="200",
+        history_refs=[("ghost", "T-ghost")],
+        messages={},  # "ghost" is not fetchable -> 404
+    )
+    async with session_factory() as session:
+        conn = _connection()
+        session.add(conn)
+        await _deal(session)
+        await _seed_cursor(session, "100")
+        await session.flush()
+        async with mock.client() as client:
+            result = await poll.poll_connection(session, conn, http_client=client)
+        assert result.skipped == 1
+        assert result.ingested == 0 and result.suggested == 0 and result.dropped == 0
+        # cursor still advances so we don't re-fetch the ghost forever
+        state = (await session.execute(select(SyncState))).scalar_one()
+        assert state.cursor == "200"
+
+
 async def test_history_expiry_triggers_bounded_resync(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:

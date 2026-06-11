@@ -52,13 +52,37 @@ def _decode_raw(raw_b64: str) -> bytes:
     return base64.urlsafe_b64decode(raw_b64 + "=" * (-len(raw_b64) % 4))
 
 
+async def _get_optional(
+    url: str, access_token: str, params: dict[str, str], client: httpx.AsyncClient | None
+) -> dict[str, Any] | None:
+    """GET that returns None on 404.
+
+    ``history.list`` can reference a message that has since been deleted/moved (e.g.
+    a draft id superseded by the sent message) — fetching it 404s, which must not
+    crash the whole poll.
+    """
+    own = client is None
+    client = client or httpx.AsyncClient(timeout=_TIMEOUT)
+    try:
+        resp = await client.get(url, headers=_auth(access_token), params=params)
+        if resp.status_code == 404:
+            return None
+        resp.raise_for_status()
+        return dict(resp.json())
+    finally:
+        if own:
+            await client.aclose()
+
+
 async def get_message_raw(
     access_token: str, message_id: str, *, client: httpx.AsyncClient | None = None
 ) -> bytes | None:
-    """Fetch a single message's raw RFC822 bytes (``messages.get?format=raw``)."""
-    data = await _get(
+    """Fetch a single message's raw RFC822 bytes; None if the message is gone (404)."""
+    data = await _get_optional(
         f"{GMAIL_BASE}/messages/{message_id}", access_token, {"format": "raw"}, client
     )
+    if data is None:
+        return None
     raw = data.get("raw")
     return _decode_raw(str(raw)) if raw else None
 
@@ -120,11 +144,11 @@ async def get_profile_history_id(
 
 async def get_message_metadata(
     access_token: str, message_id: str, *, client: httpx.AsyncClient | None = None
-) -> dict[str, Any]:
+) -> dict[str, Any] | None:
     """Fetch a message's headers only (``format=metadata``) — never the body.
 
     Used by the routing classifier so a message that isn't scoped in has its body
-    neither fetched nor persisted.
+    neither fetched nor persisted. Returns None if the message is gone (404).
     """
     own = client is None
     client = client or httpx.AsyncClient(timeout=_TIMEOUT)
@@ -136,6 +160,8 @@ async def get_message_metadata(
         resp = await client.get(
             f"{GMAIL_BASE}/messages/{message_id}", headers=_auth(access_token), params=params
         )
+        if resp.status_code == 404:
+            return None
         resp.raise_for_status()
         return dict(resp.json())
     finally:

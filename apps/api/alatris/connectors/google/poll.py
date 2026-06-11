@@ -128,6 +128,9 @@ async def _handle_message(
     # 2) Not subscribed → route on METADATA ONLY (headers; the body is never fetched
     #    here, so a non-scoped message's content is neither read nor stored).
     metadata = await gmail.get_message_metadata(access_token, message_id, client=http_client)  # type: ignore[arg-type]
+    if metadata is None:
+        result.skipped += 1  # message vanished between the history record and the fetch
+        return
     mail = parse_mail(gmail.metadata_to_headers_bytes(metadata))
     decision = await route_message(session, mail)
 
