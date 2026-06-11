@@ -217,6 +217,15 @@ class Settings(BaseSettings):
         default="http://localhost:8000/v1/auth/google/callback",
         validation_alias="GOOGLE_REDIRECT_URI",
     )
+    # MS identity (Azure AD) redirect URI — byte-identical to the app registration's
+    # redirect. Default matches the local dev route /v1/auth/microsoft/callback.
+    msgraph_redirect_uri: str = Field(
+        default="http://localhost:8000/v1/auth/microsoft/callback",
+        validation_alias="MSGRAPH_REDIRECT_URI",
+    )
+    # Azure AD tenant for the MS identity endpoint: "common" (multi-tenant +
+    # personal), "organizations", "consumers", or a specific tenant id.
+    msgraph_tenant: str = Field(default="common", validation_alias="MSGRAPH_TENANT")
 
     # Ingest / messaging.
     ingest_domain: str = Field(default="alatris.ai", validation_alias="INGEST_DOMAIN")

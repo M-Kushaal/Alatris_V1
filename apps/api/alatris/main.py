@@ -13,6 +13,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from alatris.connectors.google import router as google_auth_router
+from alatris.connectors.msgraph import router as msgraph_auth_router
 from alatris.core.config import get_settings
 from alatris.core.gateway_config import validate_gateway_config
 from alatris.core.obs import configure_logging, init_sentry, request_id_var
@@ -122,6 +123,7 @@ def create_app() -> FastAPI:
     app.include_router(views_router.router)
     app.include_router(webhooks_router.router)
     app.include_router(google_auth_router.router)
+    app.include_router(msgraph_auth_router.router)
 
     return app
 
