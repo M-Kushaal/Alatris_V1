@@ -92,6 +92,38 @@ async def resolve_thread(
     return await gmail.resolve_thread_id(access_token, rfc822_message_id, client=http_client)  # type: ignore[arg-type]
 
 
+async def ingest_raw_message(
+    session: AsyncSession,
+    deal_id: uuid.UUID,
+    raw: bytes,
+) -> tuple[str | None, int]:
+    """Ingest one raw RFC822 message into a deal via the existing pipeline.
+
+    Dedups by RFC822 Message-ID (an existing canonical ``gmail`` copy is skipped);
+    registers the message's participants on the deal. Returns
+    ``(item_id or None if skipped, count of provisional copies removed)``.
+    """
+    mail = parse_mail(raw)
+    if not mail.message_id:
+        return None, 0
+    existing = await find_item_by_message_id(session, mail.message_id)
+    if existing is not None and existing.source == _ITEM_SOURCE:
+        return None, 0  # canonical Gmail copy already present → dedup
+    item = await ingest_mail_item(
+        session,
+        deal_id,
+        raw=raw,
+        message_id=mail.message_id,
+        filename=f"{mail.subject or 'email'}.eml",
+        source=_ITEM_SOURCE,
+    )
+    # Canonical wins: drop any provisional copies sharing this Message-ID.
+    deduped = await dedup_canonical(session, mail.message_id, item.id)
+    if mail.participants:
+        await upsert_participants(session, deal_id, mail.participants)
+    return str(item.id), deduped
+
+
 async def fetch_and_ingest_thread(
     session: AsyncSession,
     connection: Connection,
@@ -104,11 +136,9 @@ async def fetch_and_ingest_thread(
 ) -> ThreadIngestResult:
     """Fetch every message in a Gmail thread and ingest it via the existing pipeline.
 
-    Each message → an item (``source='gmail'``) through ``ingest_mail_item`` (which
-    runs extract→classify→chunk→embed and spawns attachment child items). Dedups by
-    RFC822 Message-ID (a canonical copy already present is skipped; provisional BCC
-    copies are removed in favour of the canonical). Registers the thread's
-    participants on the deal via the scoping helper.
+    Each message → an item (``source='gmail'``) through ``ingest_raw_message`` (which
+    runs extract→classify→chunk→embed and spawns attachment child items, dedups by
+    Message-ID, and registers participants). Ensures the deal's thread subscription.
     """
     access_token = await tokens.get_valid_access_token(
         session, connection, http_client=http_client, redis_client=redis_client
@@ -120,32 +150,14 @@ async def fetch_and_ingest_thread(
     )
 
     result = ThreadIngestResult(thread_id=thread_id)
-    participants: list[str] = []
     for raw in raw_messages:
-        mail = parse_mail(raw)
-        if not mail.message_id:
+        item_id, deduped = await ingest_raw_message(session, deal_id, raw)
+        if item_id is None:
             result.skipped += 1
             continue
-        existing = await find_item_by_message_id(session, mail.message_id)
-        if existing is not None and existing.source == _ITEM_SOURCE:
-            result.skipped += 1  # canonical Gmail copy already ingested → dedup
-            continue
-        item = await ingest_mail_item(
-            session,
-            deal_id,
-            raw=raw,
-            message_id=mail.message_id,
-            filename=f"{mail.subject or 'email'}.eml",
-            source=_ITEM_SOURCE,
-        )
-        # Canonical wins: drop any provisional copies sharing this Message-ID.
-        result.deduped += await dedup_canonical(session, mail.message_id, item.id)
-        result.item_ids.append(str(item.id))
         result.ingested += 1
-        participants.extend(mail.participants)
-
-    if participants:
-        await upsert_participants(session, deal_id, participants)
+        result.deduped += deduped
+        result.item_ids.append(item_id)
     return result
 
 

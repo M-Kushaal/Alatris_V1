@@ -241,6 +241,10 @@ async def sync_status(
                 )
             )
         ).scalar_one_or_none()
+        # SQLite returns naive datetimes; treat a naive value as UTC so the
+        # comparison with the aware ``now`` doesn't raise.
+        if last is not None and last.tzinfo is None:
+            last = last.replace(tzinfo=UTC)
         stale = last is None or (now - last) > _STALE_AFTER
         out.append(
             ConnectionStatusOut(
