@@ -211,6 +211,12 @@ class Settings(BaseSettings):
     msgraph_client_secret: str = Field(default="", validation_alias="MSGRAPH_CLIENT_SECRET")
     google_client_id: str = Field(default="", validation_alias="GOOGLE_CLIENT_ID")
     google_client_secret: str = Field(default="", validation_alias="GOOGLE_CLIENT_SECRET")
+    # OAuth redirect URI — MUST be byte-identical to the one registered in Google
+    # Cloud Console. Default matches the local dev route /v1/auth/google/callback.
+    google_redirect_uri: str = Field(
+        default="http://localhost:8000/v1/auth/google/callback",
+        validation_alias="GOOGLE_REDIRECT_URI",
+    )
 
     # Ingest / messaging.
     ingest_domain: str = Field(default="alatris.ai", validation_alias="INGEST_DOMAIN")

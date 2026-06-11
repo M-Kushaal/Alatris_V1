@@ -67,6 +67,9 @@ celery_app.autodiscover_tasks(["alatris.workers.tasks"])
 
 # Eagerly import task modules so tasks register even without a running worker
 # (e.g. eager mode in tests) and so beat can resolve the scheduled task names.
+# Includes the Google ongoing-sync tasks + their self-registering beat schedules.
+from alatris.connectors.google import drive_sync as _gmail_drive  # noqa: E402,F401
+from alatris.connectors.google import poll as _gmail_poll  # noqa: E402,F401
 from alatris.workers.tasks import backward_scan as _backward_scan  # noqa: E402,F401
 from alatris.workers.tasks import metrics_daily as _metrics_daily  # noqa: E402,F401
 from alatris.workers.tasks import ping as _ping  # noqa: E402,F401
