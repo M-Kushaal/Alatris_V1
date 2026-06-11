@@ -172,6 +172,18 @@ async def _ensure_link(
     confidence: float,
     review_status: str,
 ) -> bool:
+    # Guard against a duplicate already pending in this unit of work — two refs can
+    # resolve to the same entity with the same link_type (e.g. an entity mentioned
+    # twice), and the SELECT below won't see not-yet-flushed adds, so without this
+    # the batch flush would violate the (item, entity, link_type) unique constraint.
+    for pending in session.new:
+        if (
+            isinstance(pending, ItemEntityLink)
+            and pending.item_id == item_id
+            and pending.entity_id == entity_id
+            and pending.link_type == link_type
+        ):
+            return False
     existing = (
         await session.execute(
             select(ItemEntityLink).where(
