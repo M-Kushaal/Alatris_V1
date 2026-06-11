@@ -61,7 +61,7 @@ async def microsoft_callback(
 
     account_email = await oauth.fetch_account_email(token_response["access_token"])
     connection = await tokens.store_msgraph_connection(
-        session, account_email, token_response, scopes=oauth.SCOPES
+        session, account_email, token_response, scopes=oauth.requested_scopes()
     )
     await write_audit(
         session,

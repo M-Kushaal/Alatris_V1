@@ -226,6 +226,12 @@ class Settings(BaseSettings):
     # Azure AD tenant for the MS identity endpoint: "common" (multi-tenant +
     # personal), "organizations", "consumers", or a specific tenant id.
     msgraph_tenant: str = Field(default="common", validation_alias="MSGRAPH_TENANT")
+    # Personal Microsoft accounts (outlook.com) can't grant OnlineMeetingTranscript.Read.All
+    # (work/school only) — requesting it makes their consent fail. Set this when connecting
+    # a personal account so that one scope is dropped from the request (mail + OneDrive still work).
+    msgraph_drop_transcript_scope: bool = Field(
+        default=False, validation_alias="MSGRAPH_DROP_TRANSCRIPT_SCOPE"
+    )
 
     # Ingest / messaging.
     ingest_domain: str = Field(default="alatris.ai", validation_alias="INGEST_DOMAIN")

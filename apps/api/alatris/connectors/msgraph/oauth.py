@@ -11,6 +11,7 @@ The authority is tenant-scoped (``MSGRAPH_TENANT``; default ``common``).
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 from urllib.parse import urlencode
 
@@ -18,13 +19,21 @@ import httpx
 
 from alatris.core.config import get_settings
 
+_log = logging.getLogger("alatris.connectors.msgraph.oauth")
+
 GRAPH_ME_URI = "https://graph.microsoft.com/v1.0/me"
 
 # Read-only scopes ONLY (hard rule). offline_access yields the refresh token;
 # Mail.Read / Files.Read.All / Calendars.Read / OnlineMeetingTranscript.Read.All
-# cover mail, OneDrive/SharePoint files, calendar, and Teams transcripts.
+# cover mail, OneDrive/SharePoint files, calendar, and Teams transcripts. openid/
+# profile/email + User.Read let us read the connected account's own profile (/me);
+# work/school tenants auto-grant User.Read but personal accounts need it requested.
 SCOPES: tuple[str, ...] = (
     "offline_access",
+    "openid",
+    "profile",
+    "email",
+    "User.Read",
     "Mail.Read",
     "Files.Read.All",
     "Calendars.Read",
@@ -32,6 +41,21 @@ SCOPES: tuple[str, ...] = (
 )
 
 _TIMEOUT = 30.0
+
+# Scopes only a work/school tenant can grant; dropped for personal-account connects.
+_WORK_SCHOOL_ONLY_SCOPES = frozenset({"OnlineMeetingTranscript.Read.All"})
+
+
+def requested_scopes() -> tuple[str, ...]:
+    """The scopes to actually request — drops work/school-only scopes for personal accounts.
+
+    A personal Microsoft account can't grant ``OnlineMeetingTranscript.Read.All``, and
+    requesting an ungrantable scope fails the whole consent. ``MSGRAPH_DROP_TRANSCRIPT_SCOPE``
+    removes it so a personal-account connect (mail + OneDrive) still succeeds.
+    """
+    if get_settings().msgraph_drop_transcript_scope:
+        return tuple(s for s in SCOPES if s not in _WORK_SCHOOL_ONLY_SCOPES)
+    return SCOPES
 
 
 def _authority() -> str:
@@ -54,7 +78,7 @@ def build_consent_url(state: str) -> str:
         "redirect_uri": settings.msgraph_redirect_uri,
         "response_type": "code",
         "response_mode": "query",
-        "scope": " ".join(SCOPES),
+        "scope": " ".join(requested_scopes()),
         "state": state,
     }
     return f"{authorize_uri()}?{urlencode(params)}"
@@ -90,7 +114,7 @@ async def exchange_code(code: str, *, client: httpx.AsyncClient | None = None) -
             "client_secret": settings.msgraph_client_secret,
             "redirect_uri": settings.msgraph_redirect_uri,
             "grant_type": "authorization_code",
-            "scope": " ".join(SCOPES),
+            "scope": " ".join(requested_scopes()),
         },
         client,
     )
@@ -107,7 +131,7 @@ async def refresh_access_token(
             "client_id": settings.msgraph_client_id,
             "client_secret": settings.msgraph_client_secret,
             "grant_type": "refresh_token",
-            "scope": " ".join(SCOPES),
+            "scope": " ".join(requested_scopes()),
         },
         client,
     )
@@ -123,6 +147,8 @@ async def fetch_account_email(access_token: str, *, client: httpx.AsyncClient | 
             headers={"Authorization": f"Bearer {access_token}"},
             params={"$select": "mail,userPrincipalName"},
         )
+        if resp.status_code >= 400:
+            _log.warning("Graph /me failed: %s %s", resp.status_code, resp.text[:300])
         resp.raise_for_status()
         data = resp.json()
         return str(data.get("mail") or data.get("userPrincipalName") or "")

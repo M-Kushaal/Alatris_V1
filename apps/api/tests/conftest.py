@@ -26,6 +26,10 @@ os.environ.setdefault("EMBEDDING_DIM", "8")
 # overrides) is present: pin the externally-reaching toggle off so no test touches
 # a live graph database. (config mirrors .env into os.environ for env-driven features.)
 os.environ.setdefault("NEO4J_ENABLED", "false")
+# Pin connector tenant/scope toggles so the suite doesn't inherit a real .env that's
+# configured for a personal-account (drop-transcript) live connect.
+os.environ.setdefault("MSGRAPH_TENANT", "common")
+os.environ.setdefault("MSGRAPH_DROP_TRANSCRIPT_SCOPE", "false")
 
 import pytest  # noqa: E402
 import pytest_asyncio  # noqa: E402

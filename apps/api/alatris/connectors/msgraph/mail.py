@@ -87,21 +87,27 @@ async def list_conversation_message_ids(
     try:
         escaped = conversation_id.replace("'", "''")
         url: str | None = f"{GRAPH_BASE}/messages"
+        # Graph rejects $filter on conversationId combined with $orderby on a different
+        # field ("InefficientFilter" 400), so fetch unordered and sort client-side.
         params: dict[str, str] | None = {
             "$filter": f"conversationId eq '{escaped}'",
-            "$select": "id",
-            "$orderby": "receivedDateTime",
+            "$select": "id,receivedDateTime",
             "$top": "50",
         }
-        ids: list[str] = []
+        rows: list[tuple[str, str]] = []
         while url is not None:
             resp = await client.get(url, headers=_auth(access_token), params=params)
             resp.raise_for_status()
             data = resp.json()
-            ids.extend(str(m["id"]) for m in (data.get("value") or []) if m.get("id"))
+            rows.extend(
+                (str(m["id"]), str(m.get("receivedDateTime") or ""))
+                for m in (data.get("value") or [])
+                if m.get("id")
+            )
             url = data.get("@odata.nextLink")  # already a full URL with the params baked in
             params = None
-        return ids
+        rows.sort(key=lambda r: r[1])  # oldest first (ISO-8601 sorts lexically)
+        return [mid for mid, _ in rows]
     finally:
         if own:
             await client.aclose()
