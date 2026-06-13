@@ -36,6 +36,10 @@ async def _get(
             await client.aclose()
 
 
+class ChangesExpired(RuntimeError):
+    """The Drive changes pageToken is too old (HTTP 410) — re-baseline + resync."""
+
+
 async def get_start_page_token(
     access_token: str, *, client: httpx.AsyncClient | None = None
 ) -> str:
@@ -66,6 +70,10 @@ async def list_changes(
             resp = await client.get(
                 f"{DRIVE_BASE}/changes", headers=_auth(access_token), params=params
             )
+            if resp.status_code == 410:
+                # Page token too old — the caller must re-baseline and bounded-resync,
+                # else the same stale token re-issues forever and the feed wedges.
+                raise ChangesExpired(str(page_token))
             resp.raise_for_status()
             data = resp.json()
             changes.extend(data.get("changes") or [])
@@ -77,6 +85,24 @@ async def list_changes(
     finally:
         if own:
             await client.aclose()
+
+
+async def list_folder_files(
+    access_token: str, folder_id: str, *, limit: int, client: httpx.AsyncClient | None = None
+) -> list[dict[str, Any]]:
+    """List non-trashed files directly in a folder (bounded resync after expiry)."""
+    data = await _get(
+        f"{DRIVE_BASE}/files",
+        access_token,
+        {
+            "q": f"'{folder_id}' in parents and trashed = false",
+            "fields": f"files({_FILE_FIELDS})",
+            "pageSize": str(limit),
+            "orderBy": "modifiedTime desc",
+        },
+        client,
+    )
+    return list(data.get("files") or [])[:limit]
 
 
 async def get_file_metadata(

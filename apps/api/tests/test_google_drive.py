@@ -29,20 +29,26 @@ from alatris.models.sync_state import SyncState
 MAILBOX = "dawar.iitb@gmail.com"
 
 
+def _file(
+    file_id: str, *, name: str, mime: str, parents: list[str], modified: str = "M1"
+) -> dict[str, object]:
+    return {
+        "id": file_id,
+        "name": name,
+        "mimeType": mime,
+        "modifiedTime": modified,
+        "trashed": False,
+        "parents": parents,
+    }
+
+
 def _change(
     file_id: str, *, name: str, mime: str, parents: list[str], modified: str = "M1"
 ) -> dict[str, object]:
     return {
         "fileId": file_id,
         "removed": False,
-        "file": {
-            "id": file_id,
-            "name": name,
-            "mimeType": mime,
-            "modifiedTime": modified,
-            "trashed": False,
-            "parents": parents,
-        },
+        "file": _file(file_id, name=name, mime=mime, parents=parents, modified=modified),
     }
 
 
@@ -55,12 +61,16 @@ class _DriveMock:
         changes: list[dict[str, object]] | None = None,
         files: dict[str, bytes] | None = None,
         meet_folder_id: str | None = None,
+        changes_expired: bool = False,
+        folder_files: dict[str, list[dict[str, object]]] | None = None,
     ) -> None:
         self.start_token = start_token
         self.new_token = new_token
         self.changes = changes or []
         self.files = files or {}
         self.meet_folder_id = meet_folder_id
+        self.changes_expired = changes_expired
+        self.folder_files = folder_files or {}
         self.downloaded: set[str] = set()
 
     def _handler(self, request: httpx.Request) -> httpx.Response:
@@ -69,6 +79,8 @@ class _DriveMock:
         if path.endswith("/changes/startPageToken"):
             return httpx.Response(200, json={"startPageToken": self.start_token})
         if path.endswith("/changes"):
+            if self.changes_expired:
+                return httpx.Response(410, json={"error": {"code": 410, "message": "expired"}})
             return httpx.Response(
                 200, json={"changes": self.changes, "newStartPageToken": self.new_token}
             )
@@ -82,8 +94,14 @@ class _DriveMock:
             fid = media.group(1)
             self.downloaded.add(fid)
             return httpx.Response(200, content=self.files.get(fid, b""))
-        if path.endswith("/files"):  # folder search (Meet Recordings)
-            if self.meet_folder_id:
+        if path.endswith("/files"):
+            q = params.get("q") or ""
+            in_parents = re.search(r"'([^']+)' in parents", q)
+            if in_parents:  # list_folder_files (bounded resync)
+                return httpx.Response(
+                    200, json={"files": self.folder_files.get(in_parents.group(1), [])}
+                )
+            if self.meet_folder_id:  # folder search (Meet Recordings)
                 return httpx.Response(
                     200, json={"files": [{"id": self.meet_folder_id, "name": "Meet Recordings"}]}
                 )
@@ -231,6 +249,38 @@ async def test_drive_changed_file_replaced(
         items = await _gdrive_items(session)
         assert len(items) == 1
         assert items[0].item_metadata.get("drive_modified") == "M2"
+
+
+async def test_drive_changes_expiry_resyncs_not_wedges(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    # An expired pageToken (410) must re-baseline + bounded-resync the watched folder,
+    # not wedge by re-issuing the dead token. The folder's current file is ingested.
+    mock = _DriveMock(
+        start_token="FRESH",
+        changes_expired=True,
+        folder_files={
+            "FOLDER1": [_file("f9", name="amended.txt", mime="text/plain", parents=["FOLDER1"])]
+        },
+        files={"f9": b"Resynced purchase agreement, amended price."},
+    )
+    async with session_factory() as session:
+        conn = _connection()
+        session.add(conn)
+        deal_id = await _deal(session)
+        await drive_sync.register_deal_folder(session, deal_id, "FOLDER1", MAILBOX)
+        await _seed_cursor(session, "stale-dead-token")
+        await session.flush()
+        async with mock.client() as client:
+            result = await drive_sync.poll_drive(session, conn, http_client=client)
+        assert result.resynced is True
+        assert result.ingested == 1
+        items = await _gdrive_items(session)
+        assert len(items) == 1 and items[0].source_ref == "f9"
+        state = (
+            await session.execute(select(SyncState).where(SyncState.resource == "drive"))
+        ).scalar_one()
+        assert state.cursor == "FRESH"  # re-baselined, not the dead token
 
 
 async def test_meet_transcript_two_matches_autolinks(

@@ -20,6 +20,7 @@ import re
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Any
 
 from celery.schedules import crontab
 from sqlalchemy import select
@@ -46,6 +47,7 @@ _ITEM_SOURCE = "gdrive"
 _FOLDER_PREFIX = "drive:"
 _MEET_FOLDER_NAME = "Meet Recordings"
 _TRANSCRIPT_MIN_MATCH = 2  # ≥2 attendees match a deal → auto-link, else suggestion
+_RESYNC_CAP = 100  # bounded resync per watched folder on changes-token expiry
 _DEAL_LINK_TYPE = "belongs_to_deal"
 _EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
 
@@ -61,6 +63,7 @@ class DriveSyncResult:
     skipped: int = 0
     ignored: int = 0
     baseline: bool = False
+    resynced: bool = False
 
 
 def _safe_name(name: str) -> str:
@@ -349,6 +352,57 @@ async def _write_cursor(session: AsyncSession, mailbox: str, cursor: str) -> Non
     await session.flush()
 
 
+async def _process_file(
+    session: AsyncSession,
+    file_meta: dict[str, Any],
+    watched: dict[str, uuid.UUID],
+    meet_folder_id: str | None,
+    access_token: str,
+    result: DriveSyncResult,
+    http_client: object | None,
+    seen: set[str],
+) -> None:
+    """Route one Drive file: watched deal folder → ingest; Meet Recordings → transcript."""
+    if file_meta.get("trashed"):
+        return
+    file_id = str(file_meta.get("id") or "")
+    if not file_id or file_id in seen:
+        return
+    seen.add(file_id)
+    if file_meta.get("mimeType") == drive.FOLDER_MIME:
+        return  # the folder itself, not a file
+    parents = [str(p) for p in (file_meta.get("parents") or [])]
+
+    deal_folder = next((watched[p] for p in parents if p in watched), None)
+    if deal_folder is not None:
+        data = await drive.download_file(
+            access_token,
+            file_id,
+            str(file_meta.get("mimeType") or ""),
+            client=http_client,  # type: ignore[arg-type]
+        )
+        if data is None:
+            result.skipped += 1
+            return
+        _, action = await ingest_drive_file(
+            session,
+            deal_id=deal_folder,
+            file_id=file_id,
+            name=str(file_meta.get("name") or "file"),
+            mime_type=str(file_meta.get("mimeType") or ""),
+            data=data,
+            modified=str(file_meta.get("modifiedTime") or ""),
+        )
+        if action in ("ingested", "replaced"):
+            result.ingested += 1
+        else:
+            result.skipped += 1
+    elif meet_folder_id and meet_folder_id in parents:
+        await _handle_meet_transcript(session, file_meta, access_token, result, http_client)
+    else:
+        result.ignored += 1
+
+
 async def poll_drive(
     session: AsyncSession,
     connection: Connection,
@@ -370,7 +424,6 @@ async def poll_drive(
         result.new_cursor = baseline
         return result
 
-    changes, new_cursor = await drive.list_changes(access_token, state.cursor, client=http_client)  # type: ignore[arg-type]
     watched = await watched_deal_folders(session, connection.account_email)
     meet_folder_id = await drive.find_folder_id_by_name(
         access_token,
@@ -378,49 +431,39 @@ async def poll_drive(
         client=http_client,  # type: ignore[arg-type]
     )
 
-    seen: set[str] = set()
-    for change in changes:
-        if change.get("removed"):
-            continue
-        file_meta = change.get("file")
-        if not isinstance(file_meta, dict) or file_meta.get("trashed"):
-            continue
-        file_id = str(file_meta.get("id") or "")
-        if not file_id or file_id in seen:
-            continue
-        seen.add(file_id)
-        if file_meta.get("mimeType") == drive.FOLDER_MIME:
-            continue  # the folder itself, not a file
-        parents = [str(p) for p in (file_meta.get("parents") or [])]
+    try:
+        changes, new_cursor = await drive.list_changes(
+            access_token,
+            state.cursor,
+            client=http_client,  # type: ignore[arg-type]
+        )
+        file_metas: list[dict[str, Any]] = [
+            change["file"]
+            for change in changes
+            if not change.get("removed") and isinstance(change.get("file"), dict)
+        ]
+    except drive.ChangesExpired:
+        # Expired pageToken: re-baseline (so future changes are captured) and bounded-
+        # resync the watched folders so nothing from the gap is silently dropped,
+        # instead of re-issuing the same dead token every poll forever.
+        result.resynced = True
+        new_cursor = await drive.get_start_page_token(access_token, client=http_client)  # type: ignore[arg-type]
+        file_metas = []
+        for folder_id in [*watched.keys(), *([meet_folder_id] if meet_folder_id else [])]:
+            file_metas.extend(
+                await drive.list_folder_files(
+                    access_token,
+                    folder_id,
+                    limit=_RESYNC_CAP,
+                    client=http_client,  # type: ignore[arg-type]
+                )
+            )
 
-        deal_folder = next((watched[p] for p in parents if p in watched), None)
-        if deal_folder is not None:
-            data = await drive.download_file(
-                access_token,
-                file_id,
-                str(file_meta.get("mimeType") or ""),
-                client=http_client,  # type: ignore[arg-type]
-            )
-            if data is None:
-                result.skipped += 1
-                continue
-            _, action = await ingest_drive_file(
-                session,
-                deal_id=deal_folder,
-                file_id=file_id,
-                name=str(file_meta.get("name") or "file"),
-                mime_type=str(file_meta.get("mimeType") or ""),
-                data=data,
-                modified=str(file_meta.get("modifiedTime") or ""),
-            )
-            if action in ("ingested", "replaced"):
-                result.ingested += 1
-            else:
-                result.skipped += 1
-        elif meet_folder_id and meet_folder_id in parents:
-            await _handle_meet_transcript(session, file_meta, access_token, result, http_client)
-        else:
-            result.ignored += 1
+    seen: set[str] = set()
+    for file_meta in file_metas:
+        await _process_file(
+            session, file_meta, watched, meet_folder_id, access_token, result, http_client, seen
+        )
 
     await _write_cursor(session, connection.account_email, new_cursor)
     result.new_cursor = new_cursor
