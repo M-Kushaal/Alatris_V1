@@ -25,7 +25,7 @@ GRAPH_ME_URI = "https://graph.microsoft.com/v1.0/me"
 
 # Read-only scopes ONLY (hard rule). offline_access yields the refresh token;
 # Mail.Read / Files.Read.All / Calendars.Read / OnlineMeetingTranscript.Read.All
-# cover mail, OneDrive/SharePoint files, calendar, and Teams transcripts. openid/
+# cover mail, OneDrive files, calendar, and Teams transcripts. openid/
 # profile/email + User.Read let us read the connected account's own profile (/me);
 # work/school tenants auto-grant User.Read but personal accounts need it requested.
 SCOPES: tuple[str, ...] = (

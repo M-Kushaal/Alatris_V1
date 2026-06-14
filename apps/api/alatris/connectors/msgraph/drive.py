@@ -1,8 +1,10 @@
-"""OneDrive / SharePoint REST client (read-only) — delta poll + file fetch (§2.4).
+"""OneDrive REST client (read-only) — delta poll + file fetch (§2.4).
 
 Raw ``httpx`` so it's mockable. Used for watched deal folders (drive delta) and
-Teams meeting transcripts (the OneDrive "Recordings" folder). One whole-drive delta
-feed is paged; each changed DriveItem is routed by its ``parentReference.id``.
+Teams meeting transcripts (the OneDrive "Recordings" folder). Polls the user's own
+drive (``/me/drive``) only; the changed DriveItems of that one delta feed are routed
+by ``parentReference.id``. (Per-driveId SharePoint document libraries would each need
+their own ``/drives/{id}/root/delta`` loop — not yet implemented.)
 """
 
 from __future__ import annotations

@@ -28,6 +28,7 @@ from alatris.models.links import ItemEntityLink
 from alatris.models.participant import DealParticipant
 from alatris.models.subscription import ConversationSubscription
 from alatris.models.suggestion import ScopeSuggestion
+from alatris.models.sync_state import SyncState
 
 CONV = "AAQkConversation1"
 # Graph @odata.deltaLink / nextLink are ABSOLUTE URLs; the connector GETs them
@@ -370,9 +371,17 @@ async def test_resolve_and_fetch_thread(
 
 
 def _poll_transport(
-    refs: list[tuple[str, str]], raws_by_id: dict[str, bytes]
+    refs: list[tuple[str, str]],
+    raws_by_id: dict[str, bytes],
+    *,
+    value_fetches: set[str] | None = None,
 ) -> httpx.MockTransport:
-    """Delta returns ``refs``; metadata/$value served per message id from ``raws_by_id``."""
+    """Delta returns ``refs``; metadata/$value served per message id from ``raws_by_id``.
+
+    If ``value_fetches`` is given, every message id whose raw body ($value) is GET'd is
+    recorded into it — lets a test prove a non-scoped message's body is never *fetched*
+    (not merely never stored).
+    """
 
     def handler(request: httpx.Request) -> httpx.Response:
         url = str(request.url)
@@ -390,6 +399,8 @@ def _poll_transport(
             )
         value = re.search(r"/messages/([^/?]+)/\$value", url)
         if value:
+            if value_fetches is not None:
+                value_fetches.add(value.group(1))
             raw = raws_by_id.get(value.group(1))
             return httpx.Response(200, content=raw) if raw else httpx.Response(404, json={})
         meta = re.search(r"/messages/([^/?]+)", url)
@@ -481,16 +492,78 @@ async def test_poll_suggest_stores_no_body(
     )
     async with session_factory() as session:
         deal_id, conn = await _deal_and_connection(session)
-        transport = _poll_transport([("mSug", "C-sug")], {"mSug": secret_body})
+        fetched: set[str] = set()
+        transport = _poll_transport(
+            [("mSug", "C-sug")], {"mSug": secret_body}, value_fetches=fetched
+        )
         async with _client(transport) as client:
             await poll.poll_connection(session, conn, http_client=client)  # baseline
             run = await poll.poll_connection(session, conn, http_client=client)
         assert run.suggested == 1
+        # HARD no-go: the body ($value) was never even FETCHED for the non-scoped message,
+        # so its content was neither read nor stored — routing saw metadata only.
+        assert "mSug" not in fetched
         suggestion = (await session.execute(select(ScopeSuggestion))).scalar_one()
         assert set(suggestion.preview.keys()) <= {"sender", "subject", "date"}
         assert b"TOPSECRET" not in json.dumps(suggestion.preview).encode()
         # No item row created for the un-accepted suggestion.
         assert (await session.execute(select(func.count()).select_from(Item))).scalar_one() == 0
+
+
+async def test_poll_delta_expiry_resyncs_and_rebaselines(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Mail delta 410 → bounded resync of recent messages + a fresh deltaLink persisted."""
+    raw = _eml("<recover@firm.com>", "Reply after resync")
+    fresh = f"{_MAIL_DELTA}?dt=fresh"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "dt=old" in url:  # the stored (now-expired) deltaLink
+            return httpx.Response(410, json={"error": {"code": "syncStateNotFound"}})
+        if "deltatoken=latest" in url:  # re-baseline after expiry
+            return httpx.Response(200, json={"value": [], "@odata.deltaLink": fresh})
+        if "orderby" in url:  # list_recent_message_ids (bounded resync)
+            return httpx.Response(200, json={"value": [{"id": "mR", "conversationId": "C-resync"}]})
+        value = re.search(r"/messages/([^/?]+)/\$value", url)
+        if value:
+            if value.group(1) == "mR":
+                return httpx.Response(200, content=raw)
+            return httpx.Response(404, json={})
+        return httpx.Response(404, json={})
+
+    async with session_factory() as session:
+        deal_id, conn = await _deal_and_connection(session)
+        # Subscribe the resync'd conversation so the recovered message ingests.
+        await sync.ensure_subscription(session, deal_id, conn.account_email, "C-resync")
+        # Seed an expired cursor (non-baseline) so the next poll hits list_delta → 410.
+        session.add(
+            SyncState(
+                provider="msgraph",
+                mailbox=conn.account_email,
+                resource="mail",
+                cursor=f"{_MAIL_DELTA}?dt=old",
+                last_synced_at=datetime.now(UTC),
+            )
+        )
+        await session.flush()
+
+        async with _client(httpx.MockTransport(handler)) as client:
+            run = await poll.poll_connection(session, conn, http_client=client)
+
+        assert run.resynced is True
+        assert run.ingested == 1  # the recovered message routed through the subscription
+        # A fresh deltaLink was persisted so the next poll resumes cleanly (no wedge).
+        state = (
+            await session.execute(
+                select(SyncState).where(
+                    SyncState.provider == "msgraph",
+                    SyncState.mailbox == conn.account_email,
+                    SyncState.resource == "mail",
+                )
+            )
+        ).scalar_one()
+        assert state.cursor == fresh
 
 
 # -- OneDrive + Teams transcripts (integration) ------------------------------
