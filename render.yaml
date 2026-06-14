@@ -18,7 +18,10 @@ services:
     dockerContext: ./apps/api
     plan: starter
     healthCheckPath: /healthz
-    dockerCommand: 'sh -c "uv run alembic upgrade head && uv run uvicorn alatris.main:app --host 0.0.0.0 --port $PORT"'
+    # Render wraps the command in its own shell, so keep it a SINGLE command (no `&&`,
+    # no `sh -c`) — exactly like the workers. Migrations run in preDeployCommand.
+    preDeployCommand: uv run alembic upgrade head
+    dockerCommand: uv run uvicorn alatris.main:app --host 0.0.0.0 --port $PORT
     envVars:
       - fromGroup: alatris-shared
 
