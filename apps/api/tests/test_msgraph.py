@@ -20,7 +20,8 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from alatris.connectors.msgraph import drive_sync, mail, oauth, poll, state, sync, tokens
-from alatris.core.crypto import encrypt_token
+from alatris.core.crypto import decrypt_token, encrypt_token
+from alatris.models.audit_log import AuditLog
 from alatris.models.connection import Connection
 from alatris.models.entity import Entity
 from alatris.models.item import Item
@@ -711,3 +712,141 @@ async def test_drive_delta_expiry_resyncs_and_rebaselines(
             )
         ).scalar_one()
         assert state.cursor == fresh
+
+
+async def test_poll_routes_participant_suggest(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """A message from a policy='suggest' participant is suggested, never auto-ingested."""
+    raw = _eml("<psug@firm.com>", "Quarterly numbers", sender="advisor@buyer.com")
+    async with session_factory() as session:
+        deal_id, conn = await _deal_and_connection(session)
+        session.add(
+            DealParticipant(
+                deal_id=deal_id,
+                email_address="advisor@buyer.com",
+                source="manual",
+                policy="suggest",
+            )
+        )
+        await session.flush()
+        transport = _poll_transport([("mPS", "C-ps")], {"mPS": raw})
+        async with _client(transport) as client:
+            await poll.poll_connection(session, conn, http_client=client)  # baseline
+            run = await poll.poll_connection(session, conn, http_client=client)
+        assert run.suggested == 1 and run.ingested == 0
+        assert (await session.execute(select(func.count()).select_from(Item))).scalar_one() == 0
+        suggestion = (await session.execute(select(ScopeSuggestion))).scalar_one()
+        assert suggestion.deal_id == deal_id
+
+
+async def test_teams_transcript_suggests_on_single_match(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """1 attendee match → transcript ingested unlinked + a suggestion for the best deal."""
+    transcript = b"Alice Buyer: alice@buyer.com here.\nStranger: random@nowhere.com joined.\n"
+    file_meta = _drive_file("T2", "Sync.txt", "REC-1")
+    async with session_factory() as session:
+        deal_id, conn = await _deal_and_connection(session)
+        session.add(
+            DealParticipant(
+                deal_id=deal_id, email_address="alice@buyer.com", source="thread", policy="suggest"
+            )
+        )
+        await session.flush()
+        transport = _drive_transport([file_meta], {"T2": transcript}, "REC-1")
+        async with _client(transport) as client:
+            await drive_sync.poll_drive(session, conn, http_client=client)  # baseline
+            run = await drive_sync.poll_drive(session, conn, http_client=client)
+        assert run.transcripts_suggested == 1
+        assert run.transcripts_linked == 0 and run.transcripts_unlinked == 0
+        # ingested unlinked → not on the deal, but a suggestion exists.
+        assert len(await _items_for_deal(session, deal_id)) == 0
+        assert (
+            await session.execute(select(func.count()).select_from(ScopeSuggestion))
+        ).scalar_one() == 1
+
+
+async def test_teams_transcript_unlinked_on_no_match(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """0 attendee matches → transcript ingested unlinked, no suggestion."""
+    transcript = b"Stranger One: a@nowhere.com\nStranger Two: b@nowhere.com\n"
+    file_meta = _drive_file("T3", "Random.txt", "REC-1")
+    async with session_factory() as session:
+        _, conn = await _deal_and_connection(session)  # deal has no participants
+        transport = _drive_transport([file_meta], {"T3": transcript}, "REC-1")
+        async with _client(transport) as client:
+            await drive_sync.poll_drive(session, conn, http_client=client)  # baseline
+            run = await drive_sync.poll_drive(session, conn, http_client=client)
+        assert run.transcripts_unlinked == 1
+        assert run.transcripts_suggested == 0 and run.transcripts_linked == 0
+        assert (
+            await session.execute(select(func.count()).select_from(ScopeSuggestion))
+        ).scalar_one() == 0
+
+
+# -- OAuth routes (mirror test_google_oauth) ---------------------------------
+
+
+async def test_microsoft_start_redirects(client: httpx.AsyncClient) -> None:
+    resp = await client.get("/v1/auth/microsoft/start", follow_redirects=False)
+    assert resp.status_code == 302
+    location = resp.headers["location"]
+    assert location.startswith(oauth.authorize_uri())
+    assert "Mail.Read" in location
+    signed = location.split("state=", 1)[1].split("&", 1)[0]
+    assert state.verify_state(signed)
+
+
+async def test_microsoft_callback_stores_encrypted(
+    client: httpx.AsyncClient,
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_exchange(code: str, *, client: object = None) -> dict[str, object]:
+        return {
+            "access_token": "SECRET-ACCESS",
+            "refresh_token": "SECRET-REFRESH",
+            "expires_in": 3600,
+            "scope": " ".join(oauth.requested_scopes()),
+        }
+
+    async def fake_email(access_token: str, *, client: object = None) -> str:
+        return "lead@contoso.com"
+
+    monkeypatch.setattr(oauth, "exchange_code", fake_exchange)
+    monkeypatch.setattr(oauth, "fetch_account_email", fake_email)
+
+    signed = state.sign_state()
+    resp = await client.get(
+        "/v1/auth/microsoft/callback", params={"code": "authcode", "state": signed}
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "connected" and body["account_email"] == "lead@contoso.com"
+
+    async with session_factory() as session:
+        conn = (
+            await session.execute(select(Connection).where(Connection.provider == "msgraph"))
+        ).scalar_one()
+        assert conn.status == "active"
+        # tokens encrypted at rest — plaintext never appears in the stored bytes.
+        assert conn.encrypted_tokens is not None
+        assert b"SECRET-ACCESS" not in conn.encrypted_tokens
+        assert b"SECRET-REFRESH" not in conn.encrypted_tokens
+        assert json.loads(decrypt_token(conn.encrypted_tokens))["access_token"] == "SECRET-ACCESS"
+        # connection creation is audited.
+        audit = (
+            (await session.execute(select(AuditLog).where(AuditLog.action == "connection_created")))
+            .scalars()
+            .all()
+        )
+        assert any(a.target_id == str(conn.id) for a in audit)
+
+
+async def test_microsoft_callback_rejects_tampered_state(client: httpx.AsyncClient) -> None:
+    resp = await client.get(
+        "/v1/auth/microsoft/callback", params={"code": "authcode", "state": "forged.state"}
+    )
+    assert resp.status_code == 400
