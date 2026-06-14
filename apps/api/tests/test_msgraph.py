@@ -652,3 +652,62 @@ async def test_teams_transcript_links_on_two_matches(
         assert run.transcripts_linked == 1
         items = await _items_for_deal(session, deal_id)
         assert len(items) == 1 and items[0].item_type == "transcript"
+
+
+async def test_drive_delta_expiry_resyncs_and_rebaselines(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """OneDrive delta 410 → re-baseline + bounded resync of watched folders (no wedge)."""
+    file_meta = _drive_file("F9", "recovered.txt", "FOLDER-1")
+    fresh = f"{_DRIVE_DELTA}?dt=fresh"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "dt=old" in url:  # the stored (now-expired) deltaLink
+            return httpx.Response(410, json={"error": {"code": "resyncRequired"}})
+        if "token=latest" in url:  # re-baseline after expiry
+            return httpx.Response(200, json={"value": [], "@odata.deltaLink": fresh})
+        if "/root:/Recordings" in url:
+            return httpx.Response(404, json={})
+        children = re.search(r"/items/([^/?]+)/children", url)
+        if children:
+            items = [file_meta] if children.group(1) == "FOLDER-1" else []
+            return httpx.Response(200, json={"value": items})
+        content = re.search(r"/items/([^/?]+)/content", url)
+        if content:
+            if content.group(1) == "F9":
+                return httpx.Response(200, content=b"Recovered deal memo. Price $77m.")
+            return httpx.Response(404, json={})
+        return httpx.Response(404, json={})
+
+    async with session_factory() as session:
+        deal_id, conn = await _deal_and_connection(session)
+        await drive_sync.register_deal_folder(session, deal_id, "FOLDER-1", conn.account_email)
+        # Seed an expired cursor so the next poll hits list_changes → 410.
+        session.add(
+            SyncState(
+                provider="msgraph",
+                mailbox=conn.account_email,
+                resource="drive",
+                cursor=f"{_DRIVE_DELTA}?dt=old",
+                last_synced_at=datetime.now(UTC),
+            )
+        )
+        await session.flush()
+
+        async with _client(httpx.MockTransport(handler)) as client:
+            run = await drive_sync.poll_drive(session, conn, http_client=client)
+
+        assert run.resynced is True
+        assert run.ingested == 1  # the gap file recovered via bounded folder resync
+        assert len(await _items_for_deal(session, deal_id)) == 1
+        state = (
+            await session.execute(
+                select(SyncState).where(
+                    SyncState.provider == "msgraph",
+                    SyncState.mailbox == conn.account_email,
+                    SyncState.resource == "drive",
+                )
+            )
+        ).scalar_one()
+        assert state.cursor == fresh

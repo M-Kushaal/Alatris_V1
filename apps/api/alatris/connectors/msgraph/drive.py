@@ -18,6 +18,10 @@ ROOT_DELTA_URL = f"{DRIVE_BASE}/root/delta"
 _TIMEOUT = 60.0
 
 
+class ChangesExpired(RuntimeError):
+    """The OneDrive delta token is too old (HTTP 410) — re-baseline + bounded resync."""
+
+
 def _auth(access_token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {access_token}"}
 
@@ -56,6 +60,10 @@ async def list_changes(
         next_delta = delta_link
         while url:
             resp = await client.get(url, headers=_auth(access_token))
+            if resp.status_code == 410:
+                # deltaLink too old — caller must re-baseline + bounded-resync, else the
+                # same dead token re-issues forever and the feed wedges.
+                raise ChangesExpired(delta_link)
             resp.raise_for_status()
             data = resp.json()
             items.extend(data.get("value") or [])
@@ -68,6 +76,19 @@ async def list_changes(
     finally:
         if own:
             await client.aclose()
+
+
+async def list_folder_children(
+    access_token: str, folder_id: str, *, limit: int, client: httpx.AsyncClient | None = None
+) -> list[dict[str, Any]]:
+    """List DriveItems directly in a folder, most-recent first (bounded resync after expiry)."""
+    data = await _get_json(
+        f"{DRIVE_BASE}/items/{folder_id}/children",
+        access_token,
+        {"$top": str(limit), "$orderby": "lastModifiedDateTime desc"},
+        client,
+    )
+    return list(data.get("value") or [])[:limit]
 
 
 async def download_file(

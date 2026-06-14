@@ -20,6 +20,7 @@ import re
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Any
 
 from celery.schedules import crontab
 from sqlalchemy import select
@@ -46,6 +47,7 @@ _ITEM_SOURCE = "onedrive"
 _FOLDER_PREFIX = "drive:"
 _RECORDINGS_FOLDER_NAME = "Recordings"  # Teams meeting recordings/transcripts land here
 _TRANSCRIPT_MIN_MATCH = 2  # ≥2 attendees match a deal → auto-link, else suggestion
+_RESYNC_CAP = 100  # bounded resync per watched folder on delta-token expiry
 _DEAL_LINK_TYPE = "belongs_to_deal"
 _EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
 
@@ -61,6 +63,7 @@ class DriveSyncResult:
     skipped: int = 0
     ignored: int = 0
     baseline: bool = False
+    resynced: bool = False
 
 
 def _safe_name(name: str) -> str:
@@ -344,6 +347,51 @@ async def _write_cursor(session: AsyncSession, mailbox: str, cursor: str) -> Non
     await session.flush()
 
 
+async def _process_file(
+    session: AsyncSession,
+    file_meta: dict[str, Any],
+    watched: dict[str, uuid.UUID],
+    recordings_folder_id: str | None,
+    access_token: str,
+    result: DriveSyncResult,
+    http_client: object | None,
+    seen: set[str],
+) -> None:
+    """Route one DriveItem: watched deal folder → ingest; Recordings → Teams transcript."""
+    if file_meta.get("deleted") is not None:
+        return
+    if file_meta.get("folder") is not None:
+        return  # a folder, not a file
+    file_id = str(file_meta.get("id") or "")
+    if not file_id or file_id in seen:
+        return
+    seen.add(file_id)
+    parent = drive.parent_folder_id(file_meta)
+
+    if parent in watched:
+        data = await drive.download_file(access_token, file_id, client=http_client)  # type: ignore[arg-type]
+        if data is None:
+            result.skipped += 1
+            return
+        _, action = await ingest_drive_file(
+            session,
+            deal_id=watched[parent],
+            file_id=file_id,
+            name=str(file_meta.get("name") or "file"),
+            mime_type=drive.item_mime_type(file_meta),
+            data=data,
+            modified=str(file_meta.get("lastModifiedDateTime") or ""),
+        )
+        if action in ("ingested", "replaced"):
+            result.ingested += 1
+        else:
+            result.skipped += 1
+    elif recordings_folder_id and parent == recordings_folder_id:
+        await _handle_teams_transcript(session, file_meta, access_token, result, http_client)
+    else:
+        result.ignored += 1
+
+
 async def poll_drive(
     session: AsyncSession,
     connection: Connection,
@@ -365,7 +413,6 @@ async def poll_drive(
         result.new_cursor = baseline
         return result
 
-    changes, new_cursor = await drive.list_changes(access_token, state.cursor, client=http_client)  # type: ignore[arg-type]
     watched = await watched_deal_folders(session, connection.account_email)
     recordings_folder_id = await drive.find_folder_id_by_name(
         access_token,
@@ -373,40 +420,44 @@ async def poll_drive(
         client=http_client,  # type: ignore[arg-type]
     )
 
-    seen: set[str] = set()
-    for file_meta in changes:
-        if file_meta.get("deleted") is not None:
-            continue
-        if file_meta.get("folder") is not None:
-            continue  # a folder, not a file
-        file_id = str(file_meta.get("id") or "")
-        if not file_id or file_id in seen:
-            continue
-        seen.add(file_id)
-        parent = drive.parent_folder_id(file_meta)
-
-        if parent in watched:
-            data = await drive.download_file(access_token, file_id, client=http_client)  # type: ignore[arg-type]
-            if data is None:
-                result.skipped += 1
-                continue
-            _, action = await ingest_drive_file(
-                session,
-                deal_id=watched[parent],
-                file_id=file_id,
-                name=str(file_meta.get("name") or "file"),
-                mime_type=drive.item_mime_type(file_meta),
-                data=data,
-                modified=str(file_meta.get("lastModifiedDateTime") or ""),
+    try:
+        file_metas, new_cursor = await drive.list_changes(
+            access_token,
+            state.cursor,
+            client=http_client,  # type: ignore[arg-type]
+        )
+    except drive.ChangesExpired:
+        # Expired deltaLink: re-baseline (so future changes are captured) and bounded-
+        # resync the watched + Recordings folders so nothing from the gap is silently
+        # dropped, instead of re-issuing the same dead token every poll forever.
+        result.resynced = True
+        new_cursor = await drive.get_start_delta_link(access_token, client=http_client)  # type: ignore[arg-type]
+        file_metas = []
+        resync_folders = [*watched.keys()]
+        if recordings_folder_id:
+            resync_folders.append(recordings_folder_id)
+        for folder_id in resync_folders:
+            file_metas.extend(
+                await drive.list_folder_children(
+                    access_token,
+                    folder_id,
+                    limit=_RESYNC_CAP,
+                    client=http_client,  # type: ignore[arg-type]
+                )
             )
-            if action in ("ingested", "replaced"):
-                result.ingested += 1
-            else:
-                result.skipped += 1
-        elif recordings_folder_id and parent == recordings_folder_id:
-            await _handle_teams_transcript(session, file_meta, access_token, result, http_client)
-        else:
-            result.ignored += 1
+
+    seen: set[str] = set()
+    for file_meta in file_metas:
+        await _process_file(
+            session,
+            file_meta,
+            watched,
+            recordings_folder_id,
+            access_token,
+            result,
+            http_client,
+            seen,
+        )
 
     await _write_cursor(session, connection.account_email, new_cursor)
     result.new_cursor = new_cursor
