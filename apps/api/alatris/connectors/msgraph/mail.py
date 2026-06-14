@@ -253,9 +253,13 @@ async def list_delta(
 async def list_recent_message_ids(
     access_token: str, limit: int, *, client: httpx.AsyncClient | None = None
 ) -> list[tuple[str, str]]:
-    """Return the most-recent ``(message_id, conversation_id)`` pairs (bounded resync)."""
+    """Return the most-recent inbox ``(message_id, conversation_id)`` pairs (bounded resync).
+
+    Scoped to the inbox to match the delta baseline (``mailFolders/inbox/messages/delta``);
+    querying all folders would resync Sent/Drafts/etc. that ongoing sync never tracks.
+    """
     data = await _get_json(
-        f"{GRAPH_BASE}/messages",
+        f"{GRAPH_BASE}/mailFolders/inbox/messages",
         access_token,
         {
             "$top": str(limit),
