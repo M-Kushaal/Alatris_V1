@@ -47,16 +47,70 @@ export class ApiError extends Error {
 export const API_URL: string =
   process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
+// --- Auth (single-tenant session token) ------------------------------------
+
+const TOKEN_KEY = "alatris_token";
+
+export function getToken(): string | null {
+  return typeof window === "undefined" ? null : window.localStorage.getItem(TOKEN_KEY);
+}
+
+function setToken(token: string): void {
+  if (typeof window !== "undefined") window.localStorage.setItem(TOKEN_KEY, token);
+}
+
+export function clearToken(): void {
+  if (typeof window !== "undefined") window.localStorage.removeItem(TOKEN_KEY);
+}
+
+function authHeaders(): Record<string, string> {
+  const token = getToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+// Append the token to a URL the browser navigates to directly (raw-file view,
+// export download), where an Authorization header can't be attached.
+function withToken(url: string): string {
+  const token = getToken();
+  if (!token) return url;
+  return `${url}${url.includes("?") ? "&" : "?"}token=${encodeURIComponent(token)}`;
+}
+
+function onUnauthorized(): void {
+  clearToken();
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event("alatris:unauthorized"));
+  }
+}
+
+// Exchange the session password for a token. An empty password works in local dev
+// (APP_PASSWORD unset); a deploy requires the configured password.
+export async function login(password: string): Promise<void> {
+  const res = await fetch(`${API_URL}/v1/auth/session`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ password }),
+    cache: "no-store",
+  });
+  if (!res.ok) throw new ApiError("Invalid session password", res.status);
+  const data = (await res.json()) as { token: string };
+  setToken(data.token);
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_URL}${path}`, {
     ...init,
     headers: {
       "Content-Type": "application/json",
+      ...authHeaders(),
       ...(init?.headers ?? {}),
     },
     cache: "no-store",
   });
 
+  if (res.status === 401) {
+    onUnauthorized();
+  }
   if (!res.ok) {
     let problem: ProblemDetail | undefined;
     try {
@@ -254,6 +308,8 @@ export function uploadItemWithProgress(
 
     const xhr = new XMLHttpRequest();
     xhr.open("POST", `${API_URL}/v1/deals/${encodeURIComponent(dealId)}/items`);
+    const token = getToken();
+    if (token) xhr.setRequestHeader("Authorization", `Bearer ${token}`);
 
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable) {
@@ -295,7 +351,7 @@ export function uploadItemWithProgress(
 
 // URL to stream an item's raw bytes (source viewer / download).
 export function itemRawUrl(id: string): string {
-  return `${API_URL}/v1/items/${encodeURIComponent(id)}/raw`;
+  return withToken(`${API_URL}/v1/items/${encodeURIComponent(id)}/raw`);
 }
 
 // --- Intelligence (Phase 3) ------------------------------------------------
@@ -587,7 +643,7 @@ export async function regenerateOnboardingSummary(
 
 // URL to download the deal export zip (items index, term sheets, timeline).
 export function dealExportUrl(dealId: string): string {
-  return `${API_URL}/v1/deals/${encodeURIComponent(dealId)}/export`;
+  return withToken(`${API_URL}/v1/deals/${encodeURIComponent(dealId)}/export`);
 }
 
 // --- Query (SSE) -----------------------------------------------------------
@@ -660,12 +716,13 @@ export async function streamQuery(
     `${API_URL}/v1/deals/${encodeURIComponent(dealId)}/query`,
     {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...authHeaders() },
       body: JSON.stringify(body),
       cache: "no-store",
       signal,
     }
   );
+  if (res.status === 401) onUnauthorized();
   if (!res.ok || !res.body) {
     let problem: ProblemDetail | undefined;
     try {

@@ -192,6 +192,10 @@ class Settings(BaseSettings):
 
     # Security.
     jwt_secret: str = Field(default="change-me", validation_alias="JWT_SECRET")
+    # Single-tenant session password. When set, POST /v1/auth/session requires it to
+    # mint a token (the v1 login stand-in); empty = open (local dev only). A real
+    # multi-user login flow is future work.
+    app_password: str = Field(default="", validation_alias="APP_PASSWORD")
     # Fernet key(s) for connection-token encryption (Phase 4). Distinct from the
     # JWT secret. Comma-separated for rotation: the first key encrypts, all keys
     # can decrypt. Empty in dev (no real tokens are stored).

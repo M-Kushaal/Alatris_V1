@@ -32,6 +32,7 @@ from alatris.routers import items as items_router
 from alatris.routers import query as query_router
 from alatris.routers import review as review_router
 from alatris.routers import scope as scope_router
+from alatris.routers import session as session_router
 from alatris.routers import views as views_router
 from alatris.routers import webhooks as webhooks_router
 
@@ -124,6 +125,7 @@ def create_app() -> FastAPI:
     app.include_router(webhooks_router.router)
     app.include_router(google_auth_router.router)
     app.include_router(msgraph_auth_router.router)
+    app.include_router(session_router.router)
 
     return app
 

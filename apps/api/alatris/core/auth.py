@@ -123,9 +123,14 @@ async def get_current_principal(request: Request) -> Principal:
     """
     header = request.headers.get("Authorization", "")
     scheme, _, raw = header.partition(" ")
-    if scheme.lower() != "bearer" or not raw.strip():
+    token = raw.strip() if scheme.lower() == "bearer" else ""
+    if not token:
+        # Browser-navigated links (raw-file view, export download) can't set an
+        # Authorization header, so also accept the token as a ?token= query param.
+        token = request.query_params.get("token", "").strip()
+    if not token:
         raise _unauthorized("Missing bearer token.")
-    payload = decode_token(raw.strip())
+    payload = decode_token(token)
     subject = payload.get("sub")
     wid = payload.get("wid")
     if not subject or not wid:

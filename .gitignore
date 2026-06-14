@@ -36,5 +36,6 @@ demo_set
 
 # Local dev SQLite DBs (connector-branch dev runs)
 dev_connectors.db
+dev_auth.db
 *.db-wal
 *.db-shm
