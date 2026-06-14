@@ -1,0 +1,122 @@
+# Render Blueprint — Alatris API + Celery worker + Celery beat.
+# (The Next.js web app, apps/web, deploys on Vercel — see DEPLOY.md.)
+#
+# Deploy: Render Dashboard → New → Blueprint → connect this repo → branch prod-hardening.
+# Render creates the three services + the "alatris-shared" env group and prompts you for
+# every secret (sync: false). Fill those in (values listed in DEPLOY.md), then Apply.
+#
+# All three services build from the SAME image (apps/api/Dockerfile) and share one env
+# group. Workers require a paid instance type on Render.
+
+services:
+  # FastAPI (HTTP). Runs migrations on boot, then serves. This is your API URL.
+  - type: web
+    name: alatris-api
+    runtime: docker
+    branch: prod-hardening
+    dockerfilePath: ./apps/api/Dockerfile
+    dockerContext: ./apps/api
+    plan: starter
+    healthCheckPath: /healthz
+    dockerCommand: 'sh -c "uv run alembic upgrade head && uv run uvicorn alatris.main:app --host 0.0.0.0 --port $PORT"'
+    envVars:
+      - fromGroup: alatris-shared
+
+  # Celery worker — ingestion + sync jobs.
+  - type: worker
+    name: alatris-worker
+    runtime: docker
+    branch: prod-hardening
+    dockerfilePath: ./apps/api/Dockerfile
+    dockerContext: ./apps/api
+    plan: starter
+    dockerCommand: 'uv run celery -A alatris.workers.celery_app worker --loglevel=info'
+    envVars:
+      - fromGroup: alatris-shared
+
+  # Celery beat — the schedules (Gmail sync ~3 min, Drive ~5 min, nightly views).
+  - type: worker
+    name: alatris-beat
+    runtime: docker
+    branch: prod-hardening
+    dockerfilePath: ./apps/api/Dockerfile
+    dockerContext: ./apps/api
+    plan: starter
+    dockerCommand: 'uv run celery -A alatris.workers.celery_app beat --loglevel=info'
+    envVars:
+      - fromGroup: alatris-shared
+
+envVarGroups:
+  - name: alatris-shared
+    envVars:
+      # ---- Committed production config (not secret) ----
+      - key: GATEWAY_MODE
+        value: paid
+      - key: VECTOR_BACKEND
+        value: qdrant
+      - key: EMBEDDING_DIM
+        value: "1536"
+      - key: QDRANT_COLLECTION
+        value: chunks
+      - key: STORAGE_BACKEND
+        value: s3
+      - key: INGEST_MODE
+        value: worker
+      - key: NEO4J_ENABLED
+        value: "true"          # set to "false" to deploy without the graph (degrades gracefully)
+      - key: SCOPING_DEFAULT_POLICY
+        value: suggest
+
+      # ---- Secrets / per-deploy values (set in the Render dashboard; never committed) ----
+      - key: DATABASE_URL            # Neon connection string
+        sync: false
+      - key: REDIS_URL               # Upstash  rediss://...
+        sync: false
+      - key: QDRANT_URL              # Qdrant Cloud cluster URL
+        sync: false
+      - key: QDRANT_API_KEY
+        sync: false
+      - key: NEO4J_URI               # neo4j+s://<id>.databases.neo4j.io
+        sync: false
+      - key: NEO4J_USER
+        sync: false
+      - key: NEO4J_PASSWORD
+        sync: false
+      - key: NEO4J_DATABASE          # Aura Free: the instance id (else "neo4j")
+        sync: false
+      - key: OBJECT_STORE_ENDPOINT   # Cloudflare R2 S3 endpoint
+        sync: false
+      - key: OBJECT_STORE_ACCESS_KEY
+        sync: false
+      - key: OBJECT_STORE_SECRET_KEY
+        sync: false
+      - key: OBJECT_STORE_BUCKET
+        sync: false
+      - key: OPENAI_API_KEY          # REQUIRED for paid boot
+        sync: false
+      - key: GOOGLE_API_KEY          # Gemini key — REQUIRED for paid boot
+        sync: false
+      - key: JWT_SECRET              # strong random
+        sync: false
+      - key: TOKEN_ENC_KEY           # Fernet key
+        sync: false
+      - key: APP_PASSWORD            # your login password
+        sync: false
+      - key: CORS_ORIGINS            # your Vercel web URL, e.g. https://alatris.vercel.app
+        sync: false
+      - key: INGEST_DOMAIN           # e.g. deals.yourdomain.com
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: GOOGLE_REDIRECT_URI     # https://<api-host>/v1/auth/google/callback
+        sync: false
+      - key: MSGRAPH_CLIENT_ID
+        sync: false
+      - key: MSGRAPH_CLIENT_SECRET
+        sync: false
+      - key: MSGRAPH_TENANT
+        sync: false
+      - key: MSGRAPH_REDIRECT_URI    # https://<api-host>/v1/auth/microsoft/callback
+        sync: false
