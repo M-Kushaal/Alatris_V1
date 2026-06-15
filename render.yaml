@@ -16,7 +16,7 @@ services:
     branch: prod-hardening
     dockerfilePath: ./apps/api/Dockerfile
     dockerContext: ./apps/api
-    plan: starter
+    plan: standard
     healthCheckPath: /healthz
     # Render wraps the command in its own shell, so keep it a SINGLE command (no `&&`,
     # no `sh -c`) — exactly like the workers. Migrations run in preDeployCommand.
@@ -32,8 +32,8 @@ services:
     branch: prod-hardening
     dockerfilePath: ./apps/api/Dockerfile
     dockerContext: ./apps/api
-    plan: starter
-    dockerCommand: 'uv run celery -A alatris.workers.celery_app worker --loglevel=info'
+    plan: standard
+    dockerCommand: 'uv run celery -A alatris.workers.celery_app worker --loglevel=info --concurrency=2 --max-tasks-per-child=200'
     envVars:
       - fromGroup: alatris-shared
 
