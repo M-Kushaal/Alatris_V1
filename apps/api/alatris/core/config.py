@@ -57,8 +57,21 @@ def normalize_database_url(raw: str) -> str:
 # one, so a local apps/api/.env wins over the repo-root .env. Process env vars
 # still take precedence over any file (so tests/CI stay hermetic).
 _CONFIG_FILE = Path(__file__).resolve()
-_REPO_ROOT_ENV = _CONFIG_FILE.parents[4] / ".env"
-_APP_ENV = _CONFIG_FILE.parents[2] / ".env"
+_PARENTS = _CONFIG_FILE.parents
+
+
+def _ancestor_env(levels: int) -> Path:
+    """``.env`` ``levels`` directories up from this file, clamped so a shallow
+    deploy layout can't IndexError. In the dev monorepo this file sits deep
+    (``…/apps/api/alatris/core/config.py``); in the Docker image it's only
+    ``/app/alatris/core/config.py`` (4 parents), so ``parents[4]`` would raise.
+    Missing files are simply skipped by the loader below / by pydantic."""
+    base = _PARENTS[levels] if levels < len(_PARENTS) else _PARENTS[-1]
+    return base / ".env"
+
+
+_REPO_ROOT_ENV = _ancestor_env(4)
+_APP_ENV = _ancestor_env(2)
 
 
 def _load_env_files_into_environ() -> None:
