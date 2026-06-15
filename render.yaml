@@ -53,6 +53,10 @@ envVarGroups:
   - name: alatris-shared
     envVars:
       # ---- Committed production config (not secret) ----
+      # Use the prebuilt (--no-dev) venv at runtime; without this `uv run` re-syncs
+      # the full dev env (mypy/ruff/...) + recompiles on every start → OOM on 512MB.
+      - key: UV_NO_SYNC
+        value: "1"
       - key: GATEWAY_MODE
         value: paid
       - key: VECTOR_BACKEND
